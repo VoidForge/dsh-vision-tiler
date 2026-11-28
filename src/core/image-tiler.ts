@@ -1,22 +1,14 @@
 import { createHash } from 'node:crypto';
 import { encodePng, readImage, resizeToFit, type RasterImage } from './image-codec.js';
-import { auditCoverage, planTiles } from './planner.js';
+import { auditCoverage, DEFAULT_OVERLAP_RATIO, planTiles } from './planner.js';
 import type {
   ImageTilerOptions,
   PreparedImage,
   PreparedImageBatch,
   TilePlan,
   TileRect,
-  TilingMode,
   TilingStrategy,
 } from './types.js';
-
-const MODE_OVERLAP: Record<TilingMode, number> = {
-  auto: 0.15,
-  document: 0.18,
-  diagram: 0.2,
-  photo: 0.12,
-};
 
 interface DensityMap {
   width: number;
@@ -203,7 +195,6 @@ export async function prepareImageBatch(
   if (input.byteLength === 0) throw new Error('image is empty');
   throwIfAborted(options.signal);
 
-  const mode = options.mode ?? 'auto';
   const strategy: TilingStrategy = options.strategy ?? 'adaptive';
   const batchIndex = options.batchIndex ?? 0;
   const maxImagesPerBatch = options.maxImagesPerBatch ?? 20;
@@ -226,9 +217,9 @@ export async function prepareImageBatch(
 
   const width = normalized.width;
   const height = normalized.height;
-  const overlapRatio = options.overlapRatio ?? MODE_OVERLAP[mode];
+  const overlapRatio = options.overlapRatio ?? DEFAULT_OVERLAP_RATIO;
   const uniformPlan = planTiles(width, height, { ...options, overlapRatio });
-  const shouldAdapt = strategy === 'adaptive' && (mode === 'auto' || mode === 'document');
+  const shouldAdapt = strategy === 'adaptive';
   const densityMap = shouldAdapt && uniformPlan.tiles.length > 1
     ? makeDensityMap(normalized, width, height)
     : undefined;
@@ -247,7 +238,6 @@ export async function prepareImageBatch(
   const planFingerprint = JSON.stringify({
     width,
     height,
-    mode,
     strategy,
     targetTilePixels: options.targetTilePixels ?? 768 * 768,
     overlapRatio,

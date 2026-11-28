@@ -108,7 +108,7 @@ async function main(): Promise<void> {
       await writeFile(join(sampleDir, 'baseline.txt'), baselineText, 'utf8');
 
       const tiled = await prepareImageBatch(input, {
-        mode: 'document',
+        overlapRatio: 0.18,
         includeOverview: false,
         maxImagesPerBatch: 256,
         batchIndex: 0,

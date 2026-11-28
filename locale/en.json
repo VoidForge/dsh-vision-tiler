@@ -15,7 +15,7 @@
     "targetTilePixels": "Target tile area",
     "targetTilePixelsHint": "Pixels per coverage tile. 768 × 768 costs 382 DeepSeek vision tokens.",
     "overlapRatio": "Overlap ratio",
-    "overlapRatioHint": "0 to 0.499 of the tile. Empty uses the per-mode default: 0.15 auto, 0.18 document, 0.2 diagram, 0.12 photo.",
+    "overlapRatioHint": "0 to 0.499 of the tile. Empty uses 0.15. A model-supplied overlap_ratio is clamped to 0..0.4; this setting is not clamped.",
     "minOverlapPixels": "Minimum overlap",
     "minOverlapPixelsHint": "Pixels; neighbouring tiles keep at least this much shared area.",
     "maxTotalTiles": "Maximum tiles",

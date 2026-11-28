@@ -197,7 +197,7 @@ async function main(): Promise<void> {
       images = [{ label: 'ORIGINAL IMAGE', mediaType: 'image/png', data: input }];
     } else {
       const prepared = await prepareImageBatch(input, {
-        mode: 'document',
+        overlapRatio: 0.18,
         strategy: 'adaptive',
         detailCropCount: 1,
         detailCropSide: 512,

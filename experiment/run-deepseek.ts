@@ -156,7 +156,7 @@ async function main(): Promise<void> {
     const input = await readFile(join(imagesDir, `${id}.jpg`));
     const groundTruth = await readGroundTruth(join(imagesDir, `${id}.csv`));
     const tiled = await prepareImageBatch(input, {
-      mode: 'document',
+      overlapRatio: 0.18,
       includeOverview: true,
       maxImagesPerBatch: 20,
       batchIndex: 0,

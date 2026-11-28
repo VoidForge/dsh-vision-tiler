@@ -10,7 +10,7 @@ DeepSeek prices each image by its dimensions and caps one image at 1024 vision t
 
 - **100% geometric coverage:** coverage tiles are audited against every source pixel.
 - **Overlapping seams:** text and shapes that cross a tile edge remain visible in a neighbour.
-- **Content-aware cuts:** document mode moves horizontal seams toward low-ink areas.
+- **Content-aware cuts:** the adaptive strategy moves horizontal seams toward low-ink areas.
 - **Dense-region review:** an optional 512×512 detail crop supplements, never replaces, base coverage.
 - **Bounded batches:** large tile sets are returned in model-safe batches.
 - **Traceable output:** each tile carries source coordinates, role, batch state, and coverage, and the batch reports a combined token estimate taken from DSH's own DeepSeek accounting.
@@ -38,15 +38,15 @@ No `allow-build` entry is required. Runtime packages are declared in `package.js
 Ask the model to call the registered `segment_image` tool and continue through every returned batch:
 
 ```text
-Call segment_image for D:\images\document.png with mode=document and batch_index=0.
-If remaining_batch_indices is not empty, read every remaining batch before answering.
+Call segment_image for D:\images\document.png with overlap_ratio=0.18 and batch_index=0.
+If the result's batch.remainingIndices is not empty, repeat with the same path, strategy, and overlap_ratio for every remaining batch_index before answering.
 Report uncertain_regions and cite the tile IDs used.
 ```
 
 | Argument | Meaning |
 |---|---|
-| `path` | Absolute path, or a path relative to the DSH process directory |
-| `mode` | `auto`, `document`, `diagram`, or `photo` |
+| `path` | Absolute, or relative to the session working directory. It starts at the workspace root when the session records one, otherwise at the deployment fallback, and the `working_directory` tool's `cd` moves it |
+| `overlap_ratio` | Overlap as a fraction of the tile size, clamped to `0`..`0.4`. Defaults to the `overlapRatio` setting, or `0.15` when neither is set |
 | `strategy` | `adaptive` (default) or `uniform` (control mode) |
 | `batch_index` | Zero-based output batch |
 
@@ -60,7 +60,7 @@ The plugin exposes these options on its page in the DSH Plugins panel. `models` 
 |---|---|---|
 | `models` | `deepseek-flash`, `deepseek-v4.1` | Model id prefixes this tool is offered for. Matching is case-insensitive and prefix-based, so `deepseek-v4.1` covers `deepseek-v4.1-flash-1017` and provider-qualified ids such as `openrouter/deepseek/deepseek-v4.1-flash-1017`. The earlier `deepseek-v4-flash` and `deepseek-v4-pro` line is not matched by default. `*` allows every model; an empty list hides the tool. |
 | `targetTilePixels` | 589824 | Target area of one coverage tile in pixels. |
-| `overlapRatio` | per mode | Overlap as a fraction of the tile size: 0.15 auto, 0.18 document, 0.2 diagram, 0.12 photo. |
+| `overlapRatio` | 0.15 | Overlap as a fraction of the tile size when the call omits `overlap_ratio`, valid from 0 to 0.499. A call value is clamped to 0..0.4; this setting is not. |
 | `minOverlapPixels` | 64 | Smallest overlap between neighbouring tiles. |
 | `maxTotalTiles` | 256 | Tile-count ceiling before the tool refuses the image. |
 | `maxImagesPerBatch` | 20 | Images per call, including the overview. |
@@ -76,7 +76,7 @@ Open Plugins, then Installed plugins, then the Vision tiler bundle. The form is 
 
 Every field applies to the next `segment_image` call; saving does not restart the plugin. Saves go to the active profile's Cordis patch through the DSH settings service, which validates the whole configuration before accepting a value.
 
-Clearing a number restores the value beneath your override: the plugin's installed configuration or its schema default. `overlapRatio` and `detailCropCount` have no schema default; when no installed value supplies one, clearing them means the per-mode or per-strategy default. Clearing `models` saves an empty list and hides the tool; it does not restore the default prefixes.
+Clearing a number restores the value beneath your override: the plugin's installed configuration or its schema default. `overlapRatio` and `detailCropCount` have no schema default; when no installed value supplies one, clearing them means the planner's 0.15 overlap or the per-strategy detail default. Clearing `models` saves an empty list and hides the tool; it does not restore the default prefixes.
 
 The tool is registered per model step, so switching to a model outside `models` hides `segment_image` instead of tiling for a provider that already has its own image pipeline.
 
@@ -104,7 +104,7 @@ A coverage tile or detail crop that DSH or the provider would downscale or proje
 2. Apply EXIF orientation and reject images above the 100-million-pixel safety limit.
 3. Generate a downscaled overview.
 4. Plan overlapping tiles whose union covers the full oriented source.
-5. In adaptive document mode, move seams toward low-density rows and select optional dense details.
+5. With the adaptive strategy, move seams toward low-density rows and select optional dense details.
 6. Audit coverage, encode PNG attachments, and return bounded batches with coordinates.
 
 The plugin guarantees geometric pixel coverage. It cannot guarantee that a model semantically recognises every visible character; blurred input, compression artefacts, unusual fonts, and model errors still require review.

@@ -84,7 +84,6 @@ test('adaptive strategy preserves base coverage and adds ordered dense-region de
   sourceImage.composite(new Jimp({ width: 500, height: 350, color: 0x111111ff }), 650, 1200);
   const source = await sourceImage.getBuffer(JimpMime.png, { compressionLevel: 9 });
   const prepared = await prepareImageBatch(source, {
-    mode: 'document',
     strategy: 'adaptive',
     detailCropCount: 2,
     maxImagesPerBatch: 20,
@@ -150,7 +149,7 @@ test('DSH plugin registers a tool that publishes image attachment blocks', async
   applyPlugin(ctx, Config({}));
   assert.equal(definition.name, 'segment_image');
 
-  const args = { path, mode: 'document', batch_index: 0 };
+  const args = { path, batch_index: 0 };
   const value = await definition.execute(args, {
     signal: new AbortController().signal,
     deferContext() {},

@@ -1,5 +1,14 @@
 # Changelog
 
+## Unreleased
+
+- Replace the `segment_image` `mode` argument with optional `overlap_ratio`, clamped to 0..0.4. The call value overrides `overlapRatio`, which keeps its 0..0.499 validation and is not clamped (0.41..0.499 applies when the call omits `overlap_ratio`); a stale `mode` is rejected.
+- Resolve relative image paths against the session working directory (the workspace root when the session records one, otherwise the deployment fallback; the `working_directory` tool's `cd` moves it), not the DSH process directory. A drive-relative or root-relative path is rejected.
+- Change the default overlap for former document/diagram/photo callers to 0.15. Adaptive can now add detail crops for multi-tile images that previously used diagram or photo mode (only when the image is larger than the crop side), changing image and token counts.
+- Adaptive now moves seams on every multi-row plan, including calls that previously used diagram or photo mode, so tile geometry and duplicated coverage can change.
+- Remove `TilingMode` and `ImageTilerOptions.mode` from `./core`; `imageSetId` values change because mode leaves the fingerprint.
+- Keep the experiment scripts' previous document overlap by passing `overlapRatio: 0.18`.
+
 ## 0.3.0 — 2026-11-27
 
 - Add a settings page on the Plugins bundle page. Every tiling option is live: a save applies to the next `segment_image` call without restarting the plugin. The browser half is bundled with esbuild and keeps its copy in `locale/en.json` and `locale/zh.json`.

@@ -190,7 +190,7 @@ test('segment_image rejects a coverage tile DSH would resize before saving attac
   assert.ok(state.definition);
 
   await assert.rejects(
-    state.definition.execute({ path, mode: 'document', batch_index: 0 }, executionContext()),
+    state.definition.execute({ path, batch_index: 0 }, executionContext()),
     RangeError,
   );
   assert.equal(state.saveCalls, 0);
@@ -203,7 +203,7 @@ test('segment_image prices each emitted image and caps the batch at 1024 tokens 
   assert.ok(state.definition);
 
   const value = await state.definition.execute(
-    { path, mode: 'document', batch_index: 0 },
+    { path, batch_index: 0 },
     executionContext(),
   );
   assert.equal(state.saveCalls, 1);
@@ -235,7 +235,7 @@ test('segment_image prices normalized attachment refs instead of prepared dimens
   assert.ok(state.definition);
 
   const value = await state.definition.execute(
-    { path, mode: 'document', batch_index: 0 },
+    { path, batch_index: 0 },
     executionContext(),
   );
   assert.equal(state.saved.length, value.images.length);
@@ -260,7 +260,7 @@ test('segment_image prices an overview ref normalized to the DSH pixel budget', 
   assert.ok(state.definition);
 
   const value = await state.definition.execute(
-    { path, mode: 'document', batch_index: 0 },
+    { path, batch_index: 0 },
     executionContext(),
   );
   const overview = state.saved.find((image) => image.name.endsWith('-overview.png'));
@@ -284,7 +284,7 @@ test('segment_image sends a projected overview and prices it at the request dime
   assert.throws(() => assertImageSentUnchanged('tile', 4000, 1000), RangeError);
 
   const value = await state.definition.execute(
-    { path, mode: 'document', batch_index: 0 },
+    { path, batch_index: 0 },
     executionContext(),
   );
   const overview = value.images.find((image) => image.kind === 'overview');
@@ -341,7 +341,7 @@ test('segment_image rejects a live overviewMaxEdge outside the request limit on 
     config.overviewMaxEdge[volatileWrite](overviewMaxEdge);
     await assert.rejects(
       state.definition.execute(
-        { path, mode: 'document', batch_index: 0 },
+        { path, batch_index: 0 },
         executionContext(),
       ),
       (error) => error instanceof RangeError && /overviewMaxEdge/.test(error.message),

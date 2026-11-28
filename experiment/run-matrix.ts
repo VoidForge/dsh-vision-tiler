@@ -160,14 +160,14 @@ async function prepareMaterial(imagesDir: string, id: string): Promise<SampleMat
   const input = await readFile(join(imagesDir, `${id}.jpg`));
   const groundTruth = await readGroundTruth(join(imagesDir, `${id}.csv`));
   const v1 = await prepareImageBatch(input, {
-    mode: 'document', strategy: 'uniform', detailCropCount: 0, includeOverview: true, maxImagesPerBatch: 20,
+    overlapRatio: 0.18, strategy: 'uniform', detailCropCount: 0, includeOverview: true, maxImagesPerBatch: 20,
   });
   const v2 = await prepareImageBatch(input, {
-    mode: 'document', strategy: 'adaptive', detailCropCount: 2, detailCropSide: 512,
+    overlapRatio: 0.18, strategy: 'adaptive', detailCropCount: 2, detailCropSide: 512,
     includeOverview: true, maxImagesPerBatch: 20,
   });
   const v2Lite = await prepareImageBatch(input, {
-    mode: 'document', strategy: 'adaptive', detailCropCount: 1, detailCropSide: 512,
+    overlapRatio: 0.18, strategy: 'adaptive', detailCropCount: 1, detailCropSide: 512,
     includeOverview: true, maxImagesPerBatch: 20,
   });
   if (v1.batchCount !== 1 || v2.batchCount !== 1 || v2Lite.batchCount !== 1) {

@@ -1,14 +1,15 @@
 import { readFile } from 'node:fs/promises';
-import { basename, resolve } from 'node:path';
+import { basename, isAbsolute, resolve } from 'node:path';
 import type { Context } from '@deepseek-ai/cordis';
 import type { ImageAttachmentRef } from '@deepseek-ai/dsh-attachment';
 import type { ContentBlock } from '@deepseek-ai/dsh-llm';
-import { defineTool } from '@deepseek-ai/dsh-tools';
+import { ToolArgsError, ToolContextUnavailableError, defineTool } from '@deepseek-ai/dsh-tools';
+import type { ToolRunContext } from '@deepseek-ai/dsh-tools';
 import type { JsonValue } from '@deepseek-ai/dsh-util-values';
 import z from '@deepseek-ai/schemastery';
 import { prepareImageBatch } from './core/image-tiler.js';
 import { DEFAULT_MODEL_PREFIXES, modelMatches } from './models.js';
-import type { TileRect, TilingMode, TilingStrategy } from './core/types.js';
+import type { TileRect, TilingStrategy } from './core/types.js';
 import {
   assertImageSentUnchanged,
   assertVisionAccounting,
@@ -41,7 +42,7 @@ export const Config = z.object({
     .description('Target area of one coverage tile in pixels. A 768x768 tile costs 382 DeepSeek vision tokens.')
     .volatile(),
   overlapRatio: z.number().min(0).max(0.499)
-    .description('Tile overlap as a fraction of the tile size. Defaults per mode: 0.15 auto, 0.18 document, 0.2 diagram, 0.12 photo.')
+    .description('Default tile overlap as a fraction of the tile size when the model does not pass overlap_ratio. A model-supplied value is clamped to 0..0.4; the setting itself is not clamped.')
     .volatile(),
   minOverlapPixels: z.number().step(1).min(1).default(64)
     .description('Smallest overlap between neighbouring tiles, in pixels.')
@@ -108,11 +109,68 @@ interface SegmentImageResult {
   images: StoredRenderedImage[];
 }
 
+/** Bounds applied to a model-supplied overlap ratio. */
+const MIN_TOOL_OVERLAP_RATIO = 0;
+const MAX_TOOL_OVERLAP_RATIO = 0.4;
+
+/** The optional session working-directory service; typed locally to avoid a dependency. */
+interface WorkingDirectoryService {
+  ensure(agent: NonNullable<ToolRunContext['agent']>, signal?: AbortSignal): Promise<string>;
+}
+
+/** Windows paths that name a drive or the current drive's root instead of a full location. */
+const WINDOWS_DRIVE_RELATIVE = /^[A-Za-z]:(?![\\/])/;
+const WINDOWS_ROOT_RELATIVE = /^[\\/](?![\\/])/;
+
+/**
+ * Whether a model path is drive-relative or root-relative on Windows.
+ * @param requested - model-supplied path.
+ * @returns true when the path is not a fully qualified location.
+ */
+function isAmbiguousWindowsPath(requested: string): boolean {
+  return process.platform === 'win32'
+    && (WINDOWS_DRIVE_RELATIVE.test(requested) || WINDOWS_ROOT_RELATIVE.test(requested));
+}
+
+/**
+ * Resolve a model-supplied image path against the session working directory.
+ * @param ctx - plugin context carrying the working-directory service.
+ * @param exec - execution identity, agent, and cancellation.
+ * @param requested - absolute or relative model-supplied path.
+ * @returns The absolute path in the execution world.
+ */
+async function resolveImagePath(ctx: Context, exec: ToolRunContext, requested: string): Promise<string> {
+  if (isAmbiguousWindowsPath(requested)) {
+    throw new ToolArgsError([
+      'segment_image cannot resolve a drive-relative or root-relative path; pass a fully qualified path, or a path relative to the session working directory',
+    ]);
+  }
+  if (isAbsolute(requested)) return resolve(requested);
+  if (exec.agent === undefined) {
+    throw new ToolArgsError(['segment_image cannot resolve a relative path without an agent session; pass an absolute path']);
+  }
+  const workingDirectory = (ctx as Context & { workingDirectory?: WorkingDirectoryService }).workingDirectory;
+  if (workingDirectory === undefined) {
+    throw new ToolContextUnavailableError('segment_image: the working-directory service is unavailable; pass an absolute path');
+  }
+  const cwd = await workingDirectory.ensure(exec.agent, exec.signal);
+  return resolve(cwd, requested);
+}
+
+/**
+ * Clamp a model-supplied overlap ratio to the tool range.
+ * @param value - requested overlap as a fraction of the tile size.
+ * @returns The value within 0..0.4.
+ */
+function clampOverlapRatio(value: number): number {
+  return Math.min(MAX_TOOL_OVERLAP_RATIO, Math.max(MIN_TOOL_OVERLAP_RATIO, value));
+}
+
 function renderResult(value: JsonValue): ContentBlock[] {
   const result = value as unknown as SegmentImageResult;
   const complete = result.batch.remainingIndices.length === 0 && result.batch.index === 0;
   const followup = result.batch.remainingIndices.length > 0
-    ? `还需调用相同 path，并依次设置 batch_index=${result.batch.remainingIndices.join(', ')}。`
+    ? `还需使用相同 path、strategy 与 overlap_ratio，并依次设置 batch_index=${result.batch.remainingIndices.join(', ')}。`
     : result.batch.index > 0
       ? '这是后续批次；只有确认此前批次也已读取，才能声称整图读取完成。'
       : '全部切片均在本批。';
@@ -144,7 +202,7 @@ function renderResult(value: JsonValue): ContentBlock[] {
 }
 
 export const name = 'dsh-vision-tiler';
-export const inject = ['tools', 'attachments'];
+export const inject = ['tools', 'attachments', 'workingDirectory'];
 
 /** The optional settings service; the page policy is registered when it is mounted. */
 interface SettingsPolicy {
@@ -184,18 +242,17 @@ export function apply(ctx: Context, config: Config): void {
     description: [
       'Read a high-resolution local image without first downscaling the whole image.',
       'The tool returns an overview plus overlapping tiles with verified 100% geometric coverage.',
-      'For batchCount > 1, call again with the same path and every remaining batch_index before claiming complete inspection.',
+      'For batchCount > 1, call again with the same path, strategy, and overlap_ratio, and every remaining batch_index before claiming complete inspection.',
     ].join(' '),
     parameters: {
       path: {
         type: 'string',
         required: true,
-        description: 'Absolute path, or a path relative to the DSH workspace, to a PNG/JPEG/WebP/GIF image.',
+        description: "Path to a PNG/JPEG/WebP/GIF image. Absolute, or relative to the session working directory. That directory starts at the workspace root when the session records one, otherwise at the deployment fallback, and follows the working_directory tool's cd.",
       },
-      mode: {
-        type: 'string',
-        enum: ['auto', 'document', 'diagram', 'photo'],
-        description: 'Content type; adjusts overlap. Default: auto.',
+      overlap_ratio: {
+        type: 'number',
+        description: 'Overlap between neighbouring tiles as a fraction of the tile size, clamped to 0..0.4. Default: the overlapRatio setting, else 0.15.',
       },
       batch_index: {
         type: 'integer',
@@ -204,7 +261,7 @@ export function apply(ctx: Context, config: Config): void {
       strategy: {
         type: 'string',
         enum: ['uniform', 'adaptive'],
-        description: 'uniform reproduces v1; adaptive shifts document seams toward whitespace and adds dense-region detail crops. Default: adaptive.',
+        description: 'uniform reproduces v1; adaptive moves seams toward low-density rows and adds dense-region detail crops. Default: adaptive.',
       },
     },
     output: {
@@ -214,18 +271,23 @@ export function apply(ctx: Context, config: Config): void {
     timeoutMs: 120_000,
     isConcurrencySafe: () => true,
     async execute(args, exec) {
-      const absolutePath = resolve(args.path);
+      if ((args as { mode?: unknown }).mode !== undefined) {
+        throw new ToolArgsError(['mode is not supported; pass overlap_ratio instead']);
+      }
+      const absolutePath = await resolveImagePath(ctx, exec, args.path);
+      const overlapRatio = args.overlap_ratio === undefined
+        ? config.overlapRatio.get()
+        : clampOverlapRatio(args.overlap_ratio);
       const data = await readFile(absolutePath, { signal: exec.signal });
       const maxImagesPerBatch = Math.min(
         config.maxImagesPerBatch.get(),
         ctx.attachments.imageLimits.maxImagesPerMessage,
       );
       const prepared = await prepareImageBatch(data, {
-        mode: (args.mode ?? 'auto') as TilingMode,
         strategy: (args.strategy ?? config.defaultStrategy.get()) as TilingStrategy,
         batchIndex: args.batch_index ?? 0,
         targetTilePixels: config.targetTilePixels.get(),
-        overlapRatio: config.overlapRatio.get(),
+        overlapRatio,
         minOverlapPixels: config.minOverlapPixels.get(),
         maxTotalTiles: config.maxTotalTiles.get(),
         maxImagesPerBatch,

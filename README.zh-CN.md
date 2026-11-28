@@ -10,7 +10,7 @@ DeepSeek 按图片尺寸计费，单张图片最多消耗 1024 个视觉 token�
 
 - **100% 几何覆盖**：基础切片的并集覆盖方向校正后的每个源像素，并返回审计结果。
 - **切缝重叠**：落在边缘的文字或图形仍能在相邻切片中看到。
-- **内容感知切缝**：文档模式优先把横向切缝移动到低墨迹区域。
+- **内容感知切缝**：自适应策略优先把横向切缝移动到低墨迹区域。
 - **密集区复核**：可补充 512×512 密集区域放大图，但不替代基础覆盖。
 - **有界批次**：切片过多时分批返回，避免单次图片数量过大。
 - **可追踪输出**：返回原图坐标、切片角色、批次与覆盖率，批次整体附带取自 DSH DeepSeek 计费账本的 token 估算。
@@ -38,15 +38,15 @@ dsh --profile web --dump-config
 让模型调用注册的 `segment_image` 工具，并读取所有返回批次：
 
 ```text
-请调用 segment_image 读取 D:\images\document.png，使用 mode=document、batch_index=0。
-如果 remaining_batch_indices 不为空，请读完所有剩余批次后再回答；
+请调用 segment_image 读取 D:\images\document.png，使用 overlap_ratio=0.18、batch_index=0。
+如果结果的 batch.remainingIndices 不为空，请保持相同的 path、strategy 与 overlap_ratio，读完全部剩余 batch_index 后再回答；
 最后列出 uncertain_regions，并注明使用过的切片 ID。
 ```
 
 | 参数 | 说明 |
 |---|---|
-| `path` | 绝对路径，或相对于 DSH 进程目录的路径 |
-| `mode` | `auto`、`document`、`diagram` 或 `photo` |
+| `path` | 绝对路径，或相对于会话工作目录的路径；会话记录了工作区根目录时从该根目录开始，否则从部署回退目录开始，并随 `working_directory` 工具的 `cd` 移动 |
+| `overlap_ratio` | 重叠占切片尺寸的比例，限制在 `0` 到 `0.4`。默认使用 `overlapRatio` 设置；两者都没有时为 `0.15` |
 | `strategy` | `adaptive`（默认）或 `uniform`（对照模式） |
 | `batch_index` | 从 0 开始的输出批次 |
 
@@ -60,7 +60,7 @@ DSH profile 必须使用支持图片附件的模型。纯文本模型可以执�
 |---|---|---|
 | `models` | `deepseek-flash`、`deepseek-v4.1` | 允许使用本工具的模型 id 前缀。匹配不区分大小写且按前缀进行，因此 `deepseek-v4.1` 覆盖 `deepseek-v4.1-flash-1017`，也覆盖带 provider 前缀的 `openrouter/deepseek/deepseek-v4.1-flash-1017`；更早的 `deepseek-v4-flash` 与 `deepseek-v4-pro` 默认不匹配。`*` 表示所有模型，空列表会隐藏工具。 |
 | `targetTilePixels` | 589824 | 单张基础切片的目标像素面积。 |
-| `overlapRatio` | 按模式 | 重叠占切片尺寸的比例：auto 0.15、document 0.18、diagram 0.2、photo 0.12。 |
+| `overlapRatio` | 0.15 | 调用未传 `overlap_ratio` 时的重叠比例，取值 0 到 0.499。调用传入的值限制在 0 到 0.4；该设置本身不限制。 |
 | `minOverlapPixels` | 64 | 相邻切片的最小重叠像素。 |
 | `maxTotalTiles` | 256 | 基础切片数量上限，超过则拒绝该图片。 |
 | `maxImagesPerBatch` | 20 | 每次调用返回的图片数，含预览图。 |
@@ -76,7 +76,7 @@ DSH profile 必须使用支持图片附件的模型。纯文本模型可以执�
 
 每个选项对下一次 `segment_image` 调用生效，保存后不需要重启插件。保存通过 DSH 设置服务写入当前 profile 的 Cordis patch；Host 会在接受前校验完整配置。
 
-清空数字字段会恢复到覆盖层下面的值：插件安装时的配置或 schema 默认值。`overlapRatio` 和 `detailCropCount` 没有 schema 默认值；没有安装值时，清空它们表示使用按模式或按策略的默认行为。清空 `models` 会保存空列表并隐藏工具，不会恢复默认前缀。
+清空数字字段会恢复到覆盖层下面的值：插件安装时的配置或 schema 默认值。`overlapRatio` 和 `detailCropCount` 没有 schema 默认值；没有安装值时，清空它们表示使用规划器的 0.15 重叠或按策略的默认行为。清空 `models` 会保存空列表并隐藏工具，不会恢复默认前缀。
 
 工具按模型步骤注册，切换到 `models` 之外的模型时 `segment_image` 会隐藏，而不是对已有自有图像管线的 provider 做分块。
 
@@ -104,7 +104,7 @@ DSH profile 必须使用支持图片附件的模型。纯文本模型可以执�
 2. 应用 EXIF 方向，并拒绝超过 1 亿像素的异常图片。
 3. 生成全局缩略图。
 4. 规划带重叠的切片，使其并集覆盖完整原图。
-5. 自适应文档模式把切缝移向低密度行，并可选取密集区放大。
+5. 自适应策略把切缝移向低密度行，并可选取密集区放大。
 6. 审计覆盖率、编码 PNG 附件，并按批返回坐标和状态。
 
 插件保证的是几何意义上的像素覆盖，不能保证模型语义上识别每个字符。模糊、压缩伪影、异常字体和模型错误仍需人工复核。

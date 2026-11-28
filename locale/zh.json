@@ -15,7 +15,7 @@
     "targetTilePixels": "目标切片面积",
     "targetTilePixelsHint": "每张覆盖切片的像素面积。768 × 768 消耗 382 个 DeepSeek 视觉 token。",
     "overlapRatio": "重叠比例",
-    "overlapRatioHint": "占切片边长的 0 到 0.499。留空时使用各模式默认值：auto 0.15、document 0.18、diagram 0.2、photo 0.12。",
+    "overlapRatioHint": "占切片边长的 0 到 0.499。留空时使用 0.15。模型传入的 overlap_ratio 会被限制在 0 到 0.4；该设置本身不限制。",
     "minOverlapPixels": "最小重叠",
     "minOverlapPixelsHint": "相邻切片至少共享的像素数。",
     "maxTotalTiles": "最大切片数",

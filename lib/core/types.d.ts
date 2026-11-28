@@ -1,4 +1,3 @@
-export type TilingMode = 'auto' | 'document' | 'diagram' | 'photo';
 export type TilingStrategy = 'uniform' | 'adaptive';
 export interface TileRect {
     id: string;
@@ -39,7 +38,6 @@ export interface TilePlannerOptions {
     maxTotalTiles?: number;
 }
 export interface ImageTilerOptions extends TilePlannerOptions {
-    mode?: TilingMode;
     strategy?: TilingStrategy;
     detailCropCount?: number;
     detailCropSide?: number;

@@ -74,7 +74,7 @@ function executionContext() {
 
 async function execute(state, path, args = {}) {
   return state.definition.execute(
-    { path, mode: 'document', batch_index: 0, ...args },
+    { path, batch_index: 0, ...args },
     executionContext(),
   );
 }

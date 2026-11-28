@@ -1,4 +1,4 @@
-export { auditCoverage, planTiles } from './planner.js';
+export { auditCoverage, DEFAULT_OVERLAP_RATIO, planTiles } from './planner.js';
 export { prepareImageBatch } from './image-tiler.js';
 export type {
   CoverageAudit,
@@ -8,6 +8,5 @@ export type {
   TilePlan,
   TilePlannerOptions,
   TileRect,
-  TilingMode,
   TilingStrategy,
 } from './types.js';

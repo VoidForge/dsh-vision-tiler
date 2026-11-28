@@ -174,6 +174,18 @@ test('apply registers segment_image with a model-selection predicate', () => {
   assert.equal(when('gpt-5.5'), false);
 });
 
+test('apply declares overlap_ratio as a number parameter and does not declare mode', () => {
+  const { ctx, state } = captureRegistration();
+  applyPlugin(ctx, Config({}));
+
+  const { parameters } = state.definition;
+  assert.equal(parameters.type, 'object');
+  assert.equal(parameters.properties.path.type, 'string');
+  assert.equal(parameters.properties.overlap_ratio.type, 'number');
+  assert.equal(Object.hasOwn(parameters.properties, 'mode'), false);
+  assert.deepEqual(parameters.required, ['path']);
+});
+
 test('apply registers the settings page policy through ctx.inject on the outer fiber', () => {
   const { ctx, state, fiber } = captureRegistration();
   applyPlugin(ctx, Config({}));

@@ -6,7 +6,8 @@ import type {
 } from './types.js';
 
 const DEFAULT_TARGET_TILE_PIXELS = 768 * 768;
-const DEFAULT_OVERLAP_RATIO = 0.15;
+/** Overlap used when neither the caller nor the configuration supplies one. */
+export const DEFAULT_OVERLAP_RATIO = 0.15;
 const DEFAULT_MIN_OVERLAP_PIXELS = 64;
 const DEFAULT_MAX_TOTAL_TILES = 256;
 
