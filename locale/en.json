@@ -1,7 +1,7 @@
 {
   "meta": {
     "title": "Vision tiler",
-    "description": "Reads high-resolution images through the segment_image tool: one overview plus overlapping tiles, so small text survives instead of being downscaled away. Each batch returns PNG attachments and a DeepSeek vision-token estimate. The tool is offered only for the models listed in its settings, so other providers keep their own image handling. Every call adds model requests and vision tokens; disable the plugin to remove the tool."
+    "description": "Reads high-resolution images through the segment_image tool: emitting tiles aligned to the DeepSeek V4.1 Flash 42 px vision-token grid, so the provider neither resamples them nor shrinks them, plus a token-minimal plan and an optional overview. Each batch returns PNG attachments and a DeepSeek vision-token estimate. The tool is offered only for the models listed in its settings, so other providers keep their own image handling. Every call adds model requests and vision tokens; disable the plugin to remove the tool."
   },
   "settings": {
     "loading": "Loading settings…",
@@ -12,29 +12,19 @@
     "saving": "Saving…",
     "saveFailed": "The Host did not accept the change. Review the values and try again.",
     "invalidNumber": "Enter a number within the stated range.",
-    "targetTilePixels": "Target tile area",
-    "targetTilePixelsHint": "Pixels per coverage tile. 768 × 768 costs 382 DeepSeek vision tokens.",
     "overlapRatio": "Overlap ratio",
-    "overlapRatioHint": "0 to 0.499 of the tile. Empty uses 0.15. A model-supplied overlap_ratio is clamped to 0..0.4; this setting is not clamped.",
+    "overlapRatioHint": "0 to 0.499 of the tile side. Default 0.1. A model-supplied overlap_ratio is clamped to 0..0.4; this setting is not clamped. The effective overlap is rounded up to a whole 42 px vision-token cell.",
     "minOverlapPixels": "Minimum overlap",
-    "minOverlapPixelsHint": "Pixels; neighbouring tiles keep at least this much shared area.",
+    "minOverlapPixelsHint": "Pixels. DeepSeek V4.1 Flash tokenizes images in 3 × 14 px patches, so keep this a multiple of 42; any other value is rounded up to the next multiple.",
     "maxTotalTiles": "Maximum tiles",
     "maxTotalTilesHint": "The tool refuses an image that needs more coverage tiles.",
     "maxImagesPerBatch": "Images per call",
     "maxImagesPerBatchHint": "Including the overview; the Host's own limit still applies.",
     "includeOverview": "Include overview",
-    "includeOverviewHint": "A downscaled full-image view with every batch.",
-    "overviewMaxEdge": "Overview longest edge",
-    "overviewMaxEdgeHint": "Pixels, up to 4096.",
-    "defaultStrategy": "Default strategy",
-    "defaultStrategyHint": "Used when the caller does not pass strategy.",
-    "detailCropCount": "Detail crops",
-    "detailCropCountHint": "Dense-region crops. Empty restores the installed value, or the per-strategy default of 1 for adaptive and 0 for uniform.",
-    "detailCropSide": "Detail crop side",
-    "detailCropSideHint": "Pixels, 256 to 1024.",
+    "includeOverviewHint": "The whole image at the size DSH requests for the untiled file, sent with every batch. Omitted when one coverage tile already spans the whole image.",
+    "maxTileAspectRatio": "Tile aspect bound",
+    "maxTileAspectRatioHint": "Longer tile side divided by the shorter one. 49 allows every shape the token budget permits; lower values trade vision tokens for squarer tiles.",
     "models": "Model prefixes",
-    "modelsHint": "One prefix per line. * allows every model; an empty list hides the tool.",
-    "strategyAdaptive": "Adaptive",
-    "strategyUniform": "Uniform"
+    "modelsHint": "One prefix per line. * allows every model; an empty list hides the tool."
   }
 }

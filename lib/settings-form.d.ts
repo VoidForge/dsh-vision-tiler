@@ -5,10 +5,8 @@
  * staged-edit fence can be tested without rendering. The browser half imports
  * the same functions the tests drive.
  */
-/** The per-side request limit the Host applies to the overview. */
-export declare const MAX_OVERVIEW_EDGE = 4096;
 /** Control family for one configuration field. */
-export type FieldKind = 'number' | 'integer' | 'boolean' | 'enum' | 'lines';
+export type FieldKind = 'number' | 'integer' | 'boolean' | 'lines';
 /** A staged control value: input text or a checkbox state. */
 export type EditValue = string | boolean;
 /** One parsed edit. */

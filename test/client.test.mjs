@@ -146,9 +146,13 @@ test('the client factory injects the settings services and registers the form', 
   const chinese = await readJson(LOCALE_ZH_URL);
   assert.equal(localeRegistration.dictionaries.en.loading, english.settings.loading);
   assert.equal(localeRegistration.dictionaries.zh.loading, chinese.settings.loading);
-  for (const key of ['save', 'invalidNumber', 'strategyAdaptive']) {
+  for (const key of ['save', 'invalidNumber']) {
     assert.equal(typeof localeRegistration.dictionaries.en[key], 'string', 'en ' + key);
     assert.equal(typeof localeRegistration.dictionaries.zh[key], 'string', 'zh ' + key);
+  }
+  for (const key of ['strategyAdaptive', 'strategyUniform']) {
+    assert.equal(Object.hasOwn(localeRegistration.dictionaries.en, key), false, 'en ' + key);
+    assert.equal(Object.hasOwn(localeRegistration.dictionaries.zh, key), false, 'zh ' + key);
   }
 });
 
@@ -180,7 +184,7 @@ test('lib/client.js is not older than the sources and locales it bundles', async
   }
 });
 
-test('locale settings dictionaries have equal keys and cover every form field', async () => {
+test('locale settings dictionaries have equal keys and cover exactly the form fields', async () => {
   const english = await readJson(LOCALE_EN_URL);
   const chinese = await readJson(LOCALE_ZH_URL);
 
@@ -188,27 +192,41 @@ test('locale settings dictionaries have equal keys and cover every form field', 
   assert.equal(typeof chinese.settings, 'object');
   assert.deepEqual(Object.keys(english.settings).sort(), Object.keys(chinese.settings).sort());
 
-  for (const spec of FIELDS) {
-    for (const key of [spec.key, spec.key + 'Hint']) {
-      assert.equal(typeof english.settings[key], 'string', 'en ' + key);
-      assert.equal(typeof chinese.settings[key], 'string', 'zh ' + key);
-    }
+  const formCopy = ['loading', 'unavailable', 'readOnly', 'intro', 'save', 'saving', 'saveFailed', 'invalidNumber'];
+  const fieldCopy = FIELDS.flatMap((spec) => [spec.key, spec.key + 'Hint']);
+  assert.deepEqual(
+    Object.keys(english.settings).sort(),
+    [...formCopy, ...fieldCopy].sort(),
+  );
+
+  for (const key of [...formCopy, ...fieldCopy]) {
+    assert.equal(typeof english.settings[key], 'string', 'en ' + key);
+    assert.equal(typeof chinese.settings[key], 'string', 'zh ' + key);
+    assert.ok(english.settings[key].trim() !== '', 'en ' + key + ' is empty');
+    assert.ok(chinese.settings[key].trim() !== '', 'zh ' + key + ' is empty');
   }
 
   for (const key of [
-    'loading',
-    'unavailable',
-    'readOnly',
-    'intro',
-    'save',
-    'saving',
-    'saveFailed',
-    'invalidNumber',
-    'strategyAdaptive',
-    'strategyUniform',
+    'targetTilePixels',
+    'defaultStrategy',
+    'detailCropCount',
+    'detailCropSide',
+    'overviewMaxEdge',
   ]) {
-    assert.equal(typeof english.settings[key], 'string', 'en ' + key);
-    assert.equal(typeof chinese.settings[key], 'string', 'zh ' + key);
+    assert.equal(Object.hasOwn(english.settings, key), false, 'en ' + key);
+    assert.equal(Object.hasOwn(chinese.settings, key), false, 'zh ' + key);
+  }
+});
+
+test('the rendered settings form has no enum select control', async () => {
+  const code = await readFile(CLIENT_URL, 'utf8');
+  const selectors = collectRules(extractInjectedCss(code)).flatMap((rule) => rule.selectors);
+
+  assert.equal(code.includes('vt-select'), false);
+  assert.equal(/(?<![\w-])enum(?![\w-])/i.test(code), false);
+  assert.equal(FIELDS.some((spec) => spec.kind === 'enum'), false);
+  for (const selector of ['.vt-number', '.vt-check', '.vt-textarea']) {
+    assert.ok(selectors.includes(selector), selector + ' is styled');
   }
 });
 

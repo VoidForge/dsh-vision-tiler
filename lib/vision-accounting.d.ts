@@ -15,12 +15,25 @@ export interface VisionAccountingApi {
 export declare function verifyVisionAccounting(api: VisionAccountingApi, version: string): void;
 /** Check the installed package once, at plugin load. */
 export declare function assertVisionAccounting(): void;
+/**
+ * Dimensions the model would receive for this source if it were attached without tiling.
+ * The overview is produced at exactly these pixels, so it shows the vanilla view rather than a
+ * size the plugin invented.
+ */
+export declare function resolveOverviewTarget(width: number, height: number): {
+    width: number;
+    height: number;
+};
 /** Vision tokens DeepSeek charges for one image as DSH sends it. */
 export declare function providerVisionTokens(width: number, height: number): number;
 /**
- * Throw before attachments are saved when DSH would project or downscale an image that carries
- * source detail, because the model would then see it at a lower resolution than the tool reports.
- * The provider upscaling an image below its 544x544 floor is allowed.
+ * Throw before attachments are saved when the model would see a tile that the provider changed.
+ *
+ * A coverage tile must keep its own pixels: 42 px cells so the 14 px patch alignment and the 3 x 3
+ * patch pooling are exact, at least 544 x 544 px so the provider's area floor never upscales it,
+ * and inside the 1024-token cap so it is never shrunk. DSH must also leave the request dimensions
+ * alone. The single whole-source image of a fallback plan is not checked here because the tool
+ * reports that fallback with a warning.
  */
-export declare function assertImageSentUnchanged(kind: 'tile' | 'detail', width: number, height: number): void;
+export declare function assertTileSentUnchanged(width: number, height: number): void;
 //# sourceMappingURL=vision-accounting.d.ts.map

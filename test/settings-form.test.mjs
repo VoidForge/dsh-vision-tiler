@@ -18,6 +18,27 @@ function field(key) {
   return spec;
 }
 
+test('FIELDS lists the seven surviving settings and needs no enum control', () => {
+  assert.deepEqual(FIELDS.map((spec) => spec.key), [
+    'overlapRatio',
+    'minOverlapPixels',
+    'maxTotalTiles',
+    'maxImagesPerBatch',
+    'includeOverview',
+    'maxTileAspectRatio',
+    'models',
+  ]);
+  assert.equal(FIELDS.some((spec) => spec.kind === 'enum'), false);
+  assert.equal(FIELDS.some((spec) => spec.options !== undefined), false);
+  assert.deepEqual(
+    [...new Set(FIELDS.map((spec) => spec.kind))].sort(),
+    ['boolean', 'integer', 'lines', 'number'],
+  );
+  for (const key of ['targetTilePixels', 'defaultStrategy', 'detailCropCount', 'detailCropSide', 'overviewMaxEdge']) {
+    assert.equal(FIELDS.some((spec) => spec.key === key), false, key);
+  }
+});
+
 test('a cleared number parses to an unset operation', () => {
   for (const spec of FIELDS.filter((candidate) => candidate.kind === 'number' || candidate.kind === 'integer')) {
     assert.deepEqual(parseField(spec, ''), { kind: 'unset' }, spec.key);
@@ -41,10 +62,10 @@ test('a cleared models textarea sets an empty allowlist', () => {
 
 test('an invalid number blocks the whole edit list', () => {
   for (const [key, raw] of [
-    ['targetTilePixels', 'abc'],
+    ['maxTileAspectRatio', 'abc'],
+    ['maxTileAspectRatio', '65'],
     ['overlapRatio', '0.5'],
-    ['detailCropCount', '1.5'],
-    ['detailCropSide', '255'],
+    ['minOverlapPixels', '0'],
   ]) {
     const parsed = editedOps({ [key]: raw });
     assert.equal(parsed.invalid, true, key);
@@ -165,15 +186,13 @@ test('settleSaved clears the staged form', () => {
 });
 
 test('displayValue formats each control kind', () => {
-  assert.equal(displayValue(field('targetTilePixels'), 589824), '589824');
-  assert.equal(displayValue(field('targetTilePixels'), undefined), '');
+  assert.equal(displayValue(field('maxTileAspectRatio'), 49), '49');
+  assert.equal(displayValue(field('maxTileAspectRatio'), undefined), '');
   assert.equal(displayValue(field('overlapRatio'), 0.18), '0.18');
   assert.equal(displayValue(field('overlapRatio'), undefined), '');
   assert.equal(displayValue(field('includeOverview'), true), true);
   assert.equal(displayValue(field('includeOverview'), false), false);
   assert.equal(displayValue(field('includeOverview'), undefined), false);
-  assert.equal(displayValue(field('defaultStrategy'), 'uniform'), 'uniform');
-  assert.equal(displayValue(field('defaultStrategy'), undefined), 'adaptive');
   assert.equal(displayValue(field('models'), ['deepseek-flash', 'deepseek-v4.1']), 'deepseek-flash\ndeepseek-v4.1');
   assert.equal(displayValue(field('models'), undefined), '');
 });

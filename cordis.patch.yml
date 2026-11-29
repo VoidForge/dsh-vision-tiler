@@ -2,12 +2,9 @@
     - id: vision-tiler
       name: 'dsh-vision-tiler'
       config:
-        targetTilePixels: 589824
-        minOverlapPixels: 64
+        overlapRatio: 0.1
+        minOverlapPixels: 42
         maxTotalTiles: 256
         maxImagesPerBatch: 20
         includeOverview: true
-        overviewMaxEdge: 800
-        defaultStrategy: adaptive
-        detailCropCount: 1
-        detailCropSide: 512
+        maxTileAspectRatio: 49

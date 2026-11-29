@@ -19,7 +19,7 @@ interface CodexInput {
 interface DeepSeekRow {
   id: string;
   round: number;
-  strategy: 'direct' | 'v1-uniform' | 'v2-adaptive-lite' | 'v2-adaptive';
+  strategy: 'direct' | 'plugin';
   imageCount: number;
   recall: number;
   latencyMs: number;
@@ -148,11 +148,11 @@ async function main(): Promise<void> {
         observabilityNote: 'Codex agent surface does not expose billed input/image tokens or per-task currency cost.',
       };
     }),
-    ...(['direct', 'v2-adaptive-lite'] as const).map((strategy) => {
+    ...(['direct', 'plugin'] as const).map((strategy) => {
       const rows = deepSeek.rows.filter((row) => row.strategy === strategy);
       const cost = deepSeekCost(rows);
       return {
-        arm: strategy === 'direct' ? 'deepseek-no-plugin' : 'deepseek-v2-plugin',
+        arm: strategy === 'direct' ? 'deepseek-no-plugin' : 'deepseek-plugin',
         provider: deepSeek.model,
         ...summarizeRows(rows.map((row) => {
           const reference = references.get(row.id);
@@ -171,20 +171,6 @@ async function main(): Promise<void> {
     }),
   ];
 
-  const v1Rows = deepSeek.rows.filter((row) => row.strategy === 'v1-uniform');
-  const v2FullRows = deepSeek.rows.filter((row) => row.strategy === 'v2-adaptive');
-  const summarizeAblation = (arm: string, selected: DeepSeekRow[]) => ({
-    arm,
-    ...summarizeRows(selected.map((row) => {
-      const reference = references.get(row.id);
-      if (!reference) throw new Error(`unexpected DeepSeek sample ${row.id}`);
-      return { ...wordMetrics(reference, row.text), latencyMs: row.latencyMs, outputCharacters: row.text.length };
-    })),
-    promptTokens: selected.reduce((sum, row) => sum + (row.usage.prompt_tokens ?? 0), 0),
-    completionTokens: selected.reduce((sum, row) => sum + (row.usage.completion_tokens ?? 0), 0),
-    meanImages: selected.reduce((sum, row) => sum + row.imageCount, 0) / selected.length,
-    pricing: deepSeekCost(selected),
-  });
   const output = {
     generatedAt: new Date().toISOString(),
     design: {
@@ -195,15 +181,11 @@ async function main(): Promise<void> {
       metric: 'macro mean per-run unique-word recall against SROIE OCR labels',
     },
     arms,
-    ablations: [
-      summarizeAblation('deepseek-v1-uniform', v1Rows),
-      summarizeAblation('deepseek-v2-adaptive-two-details', v2FullRows),
-    ],
     codexRuns,
     deepSeekRuns: deepSeek.rows,
   };
   await writeFile(join(resultsDir, 'five-model-matrix.json'), JSON.stringify(output, null, 2), 'utf8');
-  console.log(JSON.stringify({ arms, ablations: output.ablations }, null, 2));
+  console.log(JSON.stringify({ arms }, null, 2));
 }
 
 await main();

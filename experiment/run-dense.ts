@@ -2,6 +2,7 @@ import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
 import { performance } from 'node:perf_hooks';
 import { prepareImageBatch } from '../lib/core/image-tiler.js';
+import { resolveOverviewTarget } from '../lib/vision-accounting.js';
 
 type Strategy = 'direct' | 'v2-plugin';
 
@@ -19,7 +20,6 @@ interface RunRow {
   strategy: Strategy;
   imageCount: number;
   coverageTiles: number;
-  detailTiles: number;
   predictedCodes: number;
   matchedCodes: number;
   groundTruthCodes: number;
@@ -81,7 +81,7 @@ function imageLabels(prepared: Awaited<ReturnType<typeof prepareImageBatch>>): A
   return prepared.images.map((image) => ({
     label: image.kind === 'overview'
       ? 'OVERVIEW — use only for layout; tiny codes must be confirmed from tiles'
-      : `${image.kind === 'detail' ? 'DETAIL MAGNIFICATION' : 'BASE COVERAGE'} ${image.tile?.id} ` +
+      : `BASE COVERAGE ${image.tile?.id} ` +
         `(x=${image.tile?.left}, y=${image.tile?.top}, w=${image.tile?.width}, h=${image.tile?.height})`,
     mediaType: image.mediaType,
     data: image.data,
@@ -192,22 +192,19 @@ async function main(): Promise<void> {
     const truth = await groundTruth(dataDir, task.id);
     let images: Array<{ label: string; mediaType: string; data: Uint8Array }>;
     let coverageTiles = 0;
-    let detailTiles = 0;
     if (task.strategy === 'direct') {
       images = [{ label: 'ORIGINAL IMAGE', mediaType: 'image/png', data: input }];
     } else {
       const prepared = await prepareImageBatch(input, {
         overlapRatio: 0.18,
-        strategy: 'adaptive',
-        detailCropCount: 1,
-        detailCropSide: 512,
         includeOverview: true,
+
+        overviewTarget: resolveOverviewTarget,
         maxImagesPerBatch: 20,
       });
       if (prepared.batchCount !== 1) throw new Error(`${task.id} unexpectedly requires ${prepared.batchCount} batches`);
       images = imageLabels(prepared);
       coverageTiles = prepared.plan.tiles.length;
-      detailTiles = prepared.detailTiles.length;
     }
     const response = await callDeepSeek(apiKey, images);
     const scored = score(truth, response.text);
@@ -217,7 +214,6 @@ async function main(): Promise<void> {
       strategy: task.strategy,
       imageCount: images.length,
       coverageTiles,
-      detailTiles,
       predictedCodes: scored.predicted,
       matchedCodes: scored.matched,
       groundTruthCodes: truth.size,

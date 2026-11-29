@@ -5,32 +5,33 @@ import { Config, apply as applyPlugin } from '../lib/index.js';
 const VOLATILE_WRITE = Symbol.for('cosmokit.volatile.write');
 
 const CONFIG_KEYS = [
-  'targetTilePixels',
   'overlapRatio',
   'minOverlapPixels',
   'maxTotalTiles',
   'maxImagesPerBatch',
   'includeOverview',
-  'overviewMaxEdge',
-  'defaultStrategy',
-  'detailCropCount',
-  'detailCropSide',
+  'maxTileAspectRatio',
   'models',
 ];
 
 const CONFIG_DEFAULTS = {
-  targetTilePixels: 589824,
-  overlapRatio: undefined,
-  minOverlapPixels: 64,
+  overlapRatio: 0.1,
+  minOverlapPixels: 42,
   maxTotalTiles: 256,
   maxImagesPerBatch: 20,
   includeOverview: true,
-  overviewMaxEdge: 800,
-  defaultStrategy: 'adaptive',
-  detailCropCount: undefined,
-  detailCropSide: 512,
+  maxTileAspectRatio: 49,
   models: ['deepseek-flash', 'deepseek-v4.1'],
 };
+
+/** Settings the plugin used to expose and no longer reads. */
+const REMOVED_CONFIG_KEYS = [
+  'targetTilePixels',
+  'defaultStrategy',
+  'detailCropCount',
+  'detailCropSide',
+  'overviewMaxEdge',
+];
 
 function captureRegistration() {
   const state = {
@@ -97,10 +98,13 @@ test('Config({}) yields the documented defaults', () => {
   }
 });
 
-test('Config leaves overlapRatio and detailCropCount undefined when absent', () => {
+test('Config exposes exactly the surviving fields', () => {
   const config = Config({});
-  assert.equal(config.overlapRatio.get(), undefined);
-  assert.equal(config.detailCropCount.get(), undefined);
+  assert.deepEqual(Object.keys(config).sort(), [...CONFIG_KEYS].sort());
+  for (const key of REMOVED_CONFIG_KEYS) {
+    assert.equal(Object.hasOwn(config, key), false, key);
+    assert.equal(Object.hasOwn(Config.dict, key), false, key);
+  }
 });
 
 test('Config freezes the parsed models reference', () => {
@@ -122,43 +126,74 @@ test('Config marks every schema field volatile', () => {
   }
 });
 
-test('Config rejects targetTilePixels below the planner minimum', () => {
-  assert.throws(() => Config({ targetTilePixels: 4 }), /targetTilePixels/);
-});
-
-test('Config rejects an overviewMaxEdge outside the schema bounds', () => {
-  for (const overviewMaxEdge of [0, 800.5, 5000]) {
+test('Config rejects a maxTileAspectRatio outside the 1..64 bound', () => {
+  for (const maxTileAspectRatio of [0, 65, 2.5]) {
     assert.throws(
-      () => Config({ overviewMaxEdge }),
-      /overviewMaxEdge/,
-      String(overviewMaxEdge),
+      () => Config({ maxTileAspectRatio }),
+      /maxTileAspectRatio/,
+      String(maxTileAspectRatio),
     );
   }
 });
 
-test('Config accepts the cordis.patch.yml config and fills the default models', () => {
+test('Config still enforces the bounds of the surviving numeric fields', () => {
+  for (const [key, value] of [
+    ['overlapRatio', 0.5],
+    ['overlapRatio', -0.1],
+    ['minOverlapPixels', 0],
+    ['maxTotalTiles', 0],
+    ['maxImagesPerBatch', 1],
+    ['maxTileAspectRatio', 0],
+    ['maxTileAspectRatio', 65],
+  ]) {
+    assert.throws(() => Config({ [key]: value }), new RegExp(key), key + ' = ' + value);
+  }
+  const accepted = Config({
+    overlapRatio: 0.499,
+    minOverlapPixels: 1,
+    maxTotalTiles: 1,
+    maxImagesPerBatch: 2,
+    maxTileAspectRatio: 64,
+  });
+  assert.equal(accepted.overlapRatio.get(), 0.499);
+  assert.equal(accepted.minOverlapPixels.get(), 1);
+  assert.equal(accepted.maxTotalTiles.get(), 1);
+  assert.equal(accepted.maxImagesPerBatch.get(), 2);
+  assert.equal(accepted.maxTileAspectRatio.get(), 64);
+});
+
+test('Config loads a stored config that still carries the removed settings', () => {
   const config = Config({
     targetTilePixels: 589824,
-    minOverlapPixels: 64,
-    maxTotalTiles: 256,
-    maxImagesPerBatch: 20,
-    includeOverview: true,
-    overviewMaxEdge: 800,
-    defaultStrategy: 'adaptive',
-    detailCropCount: 1,
+    defaultStrategy: 'uniform',
+    detailCropCount: 2,
     detailCropSide: 512,
+    overviewMaxEdge: 400,
   });
-
-  assert.equal(config.targetTilePixels.get(), 589824);
-  assert.equal(config.overlapRatio.get(), undefined);
-  assert.equal(config.minOverlapPixels.get(), 64);
+  assert.equal(config.overlapRatio.get(), 0.1);
+  assert.equal(config.minOverlapPixels.get(), 42);
   assert.equal(config.maxTotalTiles.get(), 256);
   assert.equal(config.maxImagesPerBatch.get(), 20);
   assert.equal(config.includeOverview.get(), true);
-  assert.equal(config.overviewMaxEdge.get(), 800);
-  assert.equal(config.defaultStrategy.get(), 'adaptive');
-  assert.equal(config.detailCropCount.get(), 1);
-  assert.equal(config.detailCropSide.get(), 512);
+  assert.equal(config.maxTileAspectRatio.get(), 49);
+});
+
+test('Config accepts the cordis.patch.yml config and fills the default models', () => {
+  const config = Config({
+    overlapRatio: 0.1,
+    minOverlapPixels: 42,
+    maxTotalTiles: 256,
+    maxImagesPerBatch: 20,
+    includeOverview: true,
+    maxTileAspectRatio: 49,
+  });
+
+  assert.equal(config.overlapRatio.get(), 0.1);
+  assert.equal(config.minOverlapPixels.get(), 42);
+  assert.equal(config.maxTotalTiles.get(), 256);
+  assert.equal(config.maxImagesPerBatch.get(), 20);
+  assert.equal(config.includeOverview.get(), true);
+  assert.equal(config.maxTileAspectRatio.get(), 49);
   assert.deepEqual(config.models.get(), ['deepseek-flash', 'deepseek-v4.1']);
 });
 

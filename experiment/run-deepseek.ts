@@ -1,6 +1,7 @@
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
 import { prepareImageBatch } from '../lib/core/image-tiler.js';
+import { resolveOverviewTarget } from '../lib/vision-accounting.js';
 
 interface Usage {
   prompt_tokens?: number;
@@ -158,6 +159,8 @@ async function main(): Promise<void> {
     const tiled = await prepareImageBatch(input, {
       overlapRatio: 0.18,
       includeOverview: true,
+
+      overviewTarget: resolveOverviewTarget,
       maxImagesPerBatch: 20,
       batchIndex: 0,
     });

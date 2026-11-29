@@ -1,5 +1,3 @@
-export type TilingStrategy = 'uniform' | 'adaptive';
-
 export interface TileRect {
   id: string;
   row: number;
@@ -8,8 +6,7 @@ export interface TileRect {
   top: number;
   width: number;
   height: number;
-  role?: 'coverage' | 'detail';
-  densityScore?: number;
+  role?: 'coverage' | 'source';
 }
 
 export interface CoverageAudit {
@@ -23,6 +20,10 @@ export interface CoverageAudit {
 }
 
 export interface TilePlan {
+  /** `single` when no 42-aligned tile fits the source and it is sent whole. */
+  mode: 'single' | 'tiled';
+  /** Why the plan fell back to one image; present only in `single` mode. */
+  fallbackReason?: 'source-below-minimum';
   width: number;
   height: number;
   tileWidth: number;
@@ -31,31 +32,39 @@ export interface TilePlan {
   overlapY: number;
   rows: number;
   columns: number;
+  /** Vision tokens the provider charges for one image of this plan. */
+  tokensPerTile: number;
+  /** `tokensPerTile` multiplied by the number of images. */
+  totalImageTokens: number;
   tiles: TileRect[];
   audit: CoverageAudit;
 }
 
 export interface TilePlannerOptions {
-  targetTilePixels?: number;
   overlapRatio?: number;
   minOverlapPixels?: number;
   maxTotalTiles?: number;
+  maxTileAspectRatio?: number;
 }
 
+/** Dimensions for the overview: the size the model would receive without tiling. */
+export type OverviewTargetResolver = (width: number, height: number) => { width: number; height: number };
+
 export interface ImageTilerOptions extends TilePlannerOptions {
-  strategy?: TilingStrategy;
-  detailCropCount?: number;
-  detailCropSide?: number;
+  /**
+   * Overview dimensions; omitted means the overview keeps the source size, which DSH refuses above
+   * its 50 MiB per-image limit. The plugin always passes a resolver.
+   */
+  overviewTarget?: OverviewTargetResolver;
   batchIndex?: number;
   maxImagesPerBatch?: number;
   includeOverview?: boolean;
-  overviewMaxEdge?: number;
   pngCompressionLevel?: number;
   signal?: AbortSignal;
 }
 
 export interface PreparedImage {
-  kind: 'overview' | 'tile' | 'detail';
+  kind: 'overview' | 'tile' | 'source';
   name: string;
   mediaType: 'image/png';
   data: Uint8Array;
@@ -70,11 +79,10 @@ export interface PreparedImageBatch {
   originalWidth: number;
   originalHeight: number;
   plan: TilePlan;
-  strategy: TilingStrategy;
-  detailTiles: TileRect[];
   batchIndex: number;
   batchCount: number;
   remainingBatchIndices: number[];
   tileIds: string[];
+  overviewIncluded: boolean;
   images: PreparedImage[];
 }

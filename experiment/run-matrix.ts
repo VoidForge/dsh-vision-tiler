@@ -2,8 +2,9 @@ import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
 import { performance } from 'node:perf_hooks';
 import { prepareImageBatch } from '../lib/core/image-tiler.js';
+import { resolveOverviewTarget } from '../lib/vision-accounting.js';
 
-type Strategy = 'direct' | 'v1-uniform' | 'v2-adaptive-lite' | 'v2-adaptive';
+type Strategy = 'direct' | 'plugin';
 
 interface Usage {
   prompt_tokens?: number;
@@ -19,7 +20,6 @@ interface RunRow {
   strategy: Strategy;
   imageCount: number;
   coverageTiles: number;
-  detailTiles: number;
   matchedWords: number;
   groundTruthWords: number;
   recall: number;
@@ -31,20 +31,15 @@ interface RunRow {
 interface SampleMaterial {
   groundTruth: Set<string>;
   direct: Array<{ label: string; mediaType: string; data: Uint8Array }>;
-  v1: Array<{ label: string; mediaType: string; data: Uint8Array }>;
-  v2: Array<{ label: string; mediaType: string; data: Uint8Array }>;
-  v2Lite: Array<{ label: string; mediaType: string; data: Uint8Array }>;
-  v1CoverageTiles: number;
-  v2CoverageTiles: number;
-  v2DetailTiles: number;
-  v2LiteDetailTiles: number;
+  plugin: Array<{ label: string; mediaType: string; data: Uint8Array }>;
+  pluginCoverageTiles: number;
 }
 
 const DEFAULT_DATA_DIR = 'D:\\CodexData\\dsh-vision-tiler\\DocumentVQA';
 const MODEL = 'deepseek-v4-flash-vision-exp';
 const ENDPOINT = 'https://api.deepseek.com/chat/completions';
 const SAMPLE_IDS = ['008', '009', '010', '011'];
-const STRATEGIES: Strategy[] = ['direct', 'v1-uniform', 'v2-adaptive-lite', 'v2-adaptive'];
+const STRATEGIES: Strategy[] = ['direct', 'plugin'];
 const SEED = 20260823;
 
 function argument(name: string): string | undefined {
@@ -149,7 +144,7 @@ function labels(prepared: Awaited<ReturnType<typeof prepareImageBatch>>): Array<
   return prepared.images.map((image) => ({
     label: image.kind === 'overview'
       ? 'OVERVIEW'
-      : `${image.kind === 'detail' ? 'DETAIL MAGNIFICATION' : 'BASE COVERAGE'} ${image.tile?.id} ` +
+      : `BASE COVERAGE ${image.tile?.id} ` +
         `(x=${image.tile?.left}, y=${image.tile?.top}, w=${image.tile?.width}, h=${image.tile?.height})`,
     mediaType: image.mediaType,
     data: image.data,
@@ -159,30 +154,17 @@ function labels(prepared: Awaited<ReturnType<typeof prepareImageBatch>>): Array<
 async function prepareMaterial(imagesDir: string, id: string): Promise<SampleMaterial> {
   const input = await readFile(join(imagesDir, `${id}.jpg`));
   const groundTruth = await readGroundTruth(join(imagesDir, `${id}.csv`));
-  const v1 = await prepareImageBatch(input, {
-    overlapRatio: 0.18, strategy: 'uniform', detailCropCount: 0, includeOverview: true, maxImagesPerBatch: 20,
+  const plugin = await prepareImageBatch(input, {
+    overlapRatio: 0.18, includeOverview: true, overviewTarget: resolveOverviewTarget, maxImagesPerBatch: 20,
   });
-  const v2 = await prepareImageBatch(input, {
-    overlapRatio: 0.18, strategy: 'adaptive', detailCropCount: 2, detailCropSide: 512,
-    includeOverview: true, maxImagesPerBatch: 20,
-  });
-  const v2Lite = await prepareImageBatch(input, {
-    overlapRatio: 0.18, strategy: 'adaptive', detailCropCount: 1, detailCropSide: 512,
-    includeOverview: true, maxImagesPerBatch: 20,
-  });
-  if (v1.batchCount !== 1 || v2.batchCount !== 1 || v2Lite.batchCount !== 1) {
+  if (plugin.batchCount !== 1) {
     throw new Error(`${id} unexpectedly requires multiple batches`);
   }
   return {
     groundTruth,
     direct: [{ label: 'ORIGINAL IMAGE', mediaType: 'image/jpeg', data: input }],
-    v1: labels(v1),
-    v2: labels(v2),
-    v2Lite: labels(v2Lite),
-    v1CoverageTiles: v1.plan.tiles.length,
-    v2CoverageTiles: v2.plan.tiles.length,
-    v2DetailTiles: v2.detailTiles.length,
-    v2LiteDetailTiles: v2Lite.detailTiles.length,
+    plugin: labels(plugin),
+    pluginCoverageTiles: plugin.plan.tiles.length,
   };
 }
 
@@ -227,9 +209,7 @@ async function main(): Promise<void> {
     }
     const material = materials.get(task.id);
     if (!material) throw new Error(`missing material ${task.id}`);
-    const images = task.strategy === 'direct' ? material.direct
-      : task.strategy === 'v1-uniform' ? material.v1
-        : task.strategy === 'v2-adaptive-lite' ? material.v2Lite : material.v2;
+    const images = task.strategy === 'direct' ? material.direct : material.plugin;
     const response = await callDeepSeek(apiKey, images);
     const scored = score(material.groundTruth, response.text);
     const row: RunRow = {
@@ -237,9 +217,7 @@ async function main(): Promise<void> {
       round: task.round,
       strategy: task.strategy,
       imageCount: images.length,
-      coverageTiles: task.strategy === 'direct' ? 0 : task.strategy === 'v1-uniform' ? material.v1CoverageTiles : material.v2CoverageTiles,
-      detailTiles: task.strategy === 'v2-adaptive' ? material.v2DetailTiles
-        : task.strategy === 'v2-adaptive-lite' ? material.v2LiteDetailTiles : 0,
+      coverageTiles: task.strategy === 'direct' ? 0 : material.pluginCoverageTiles,
       matchedWords: scored.matched,
       groundTruthWords: material.groundTruth.size,
       recall: scored.recall,

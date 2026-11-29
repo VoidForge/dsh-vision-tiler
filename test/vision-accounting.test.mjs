@@ -8,9 +8,10 @@ import { Jimp, JimpMime } from 'jimp';
 import { deepSeekImageTokens } from '@deepseek-ai/dsh-llm-deepseek';
 import { Config, apply as applyPlugin } from '../lib/index.js';
 import {
-  assertImageSentUnchanged,
+  assertTileSentUnchanged,
   assertVisionAccounting,
   providerVisionTokens,
+  resolveOverviewTarget,
   verifyVisionAccounting,
 } from '../lib/vision-accounting.js';
 
@@ -169,31 +170,52 @@ test('providerVisionTokens applies the 4096 px per-side cap', () => {
   assert.equal(providerVisionTokens(8192, 100), 240);
 });
 
-test('assertImageSentUnchanged accepts tile and detail images DSH sends unchanged', () => {
-  for (const kind of ['tile', 'detail']) {
-    assert.doesNotThrow(() => assertImageSentUnchanged(kind, 1302, 1302));
-    assert.doesNotThrow(() => assertImageSentUnchanged(kind, 512, 512));
-  }
+test('assertTileSentUnchanged accepts coverage tiles DSH sends unchanged', () => {
+  assert.doesNotThrow(() => assertTileSentUnchanged(1302, 1302));
+  assert.doesNotThrow(() => assertTileSentUnchanged(546, 546));
 });
 
-test('assertImageSentUnchanged rejects resized or oversized tile and detail images', () => {
-  for (const kind of ['tile', 'detail']) {
-    assert.throws(() => assertImageSentUnchanged(kind, 1303, 1303), RangeError);
-    assert.throws(() => assertImageSentUnchanged(kind, 8192, 100), RangeError);
-  }
+test('assertTileSentUnchanged rejects a tile the provider would resample or resize', () => {
+  assert.throws(
+    () => assertTileSentUnchanged(512, 512),
+    (error) => error instanceof RangeError && /resampled by DeepSeek preprocessing/.test(error.message),
+    '512x512 is below the area floor',
+  );
+  assert.throws(() => assertTileSentUnchanged(1303, 1303), RangeError);
+  assert.throws(() => assertTileSentUnchanged(8192, 100), RangeError);
 });
 
-test('segment_image rejects a coverage tile DSH would resize before saving attachments', async (t) => {
-  const path = await writeSourceImage(t, 2000, 2000);
+test('segment_image rejects an image the planner cannot tile before saving attachments', async (t) => {
+  const path = await writeSourceImage(t, 3000, 200);
   const { ctx, state } = createHost();
-  applyPlugin(ctx, Config({ targetTilePixels: 4_000_000 }));
+  applyPlugin(ctx, Config({ maxTileAspectRatio: 2 }));
   assert.ok(state.definition);
 
   await assert.rejects(
     state.definition.execute({ path, batch_index: 0 }, executionContext()),
-    RangeError,
+    (error) => error instanceof RangeError && /maxTileAspectRatio=2/.test(error.message),
   );
   assert.equal(state.saveCalls, 0);
+});
+
+test('segment_image saves only tiles the guard accepts at the size it reports', async (t) => {
+  const path = await writeSourceImage(t, 900, 1200);
+  const { ctx, state } = createHost();
+  applyPlugin(ctx, Config({}));
+  assert.ok(state.definition);
+
+  const value = await state.definition.execute(
+    { path, batch_index: 0 },
+    executionContext(),
+  );
+  const coverage = state.saved.filter((image) => image.name.endsWith('-overview.png') === false);
+  assert.ok(coverage.length > 1);
+  for (const image of coverage) {
+    assert.doesNotThrow(() => assertTileSentUnchanged(image.width, image.height), image.name);
+    assert.equal(image.preparedWidth, image.width, image.name);
+    assert.equal(image.preparedHeight, image.height, image.name);
+  }
+  assert.equal(value.batch.visionTokenCap, value.images.length * 1024);
 });
 
 test('segment_image prices each emitted image and caps the batch at 1024 tokens per image', async (t) => {
@@ -214,8 +236,11 @@ test('segment_image prices each emitted image and caps the batch at 1024 tokens 
   assert.ok(overview);
   const overviewImage = state.saved.find((image) => image.name === overview.name);
   assert.ok(overviewImage);
-  assert.notEqual(overviewImage.width, overviewImage.height);
-  assert.equal(Math.max(overviewImage.width, overviewImage.height), 800);
+  assert.deepEqual(
+    [overviewImage.width, overviewImage.height],
+    [resolveOverviewTarget(900, 1200).width, resolveOverviewTarget(900, 1200).height],
+  );
+  assert.equal(providerVisionTokens(overviewImage.width, overviewImage.height), providerVisionTokens(900, 1200));
 
   const overviewTokens = providerVisionTokens(overviewImage.width, overviewImage.height);
   const tileTokens = state.saved
@@ -256,7 +281,7 @@ test('segment_image prices an overview ref normalized to the DSH pixel budget', 
       image.name.endsWith('-overview.png') ? { width: 1091, height: 3842 } : dimensions
     ),
   });
-  applyPlugin(ctx, Config({ overviewMaxEdge: 4096 }));
+  applyPlugin(ctx, Config({}));
   assert.ok(state.definition);
 
   const value = await state.definition.execute(
@@ -266,7 +291,8 @@ test('segment_image prices an overview ref normalized to the DSH pixel budget', 
   const overview = state.saved.find((image) => image.name.endsWith('-overview.png'));
   assert.ok(overview);
   assert.deepEqual([overview.width, overview.height], [1091, 3842]);
-  assert.deepEqual([overview.preparedWidth, overview.preparedHeight], [1100, 3872]);
+  const target = resolveOverviewTarget(1100, 3872);
+  assert.deepEqual([overview.preparedWidth, overview.preparedHeight], [target.width, target.height]);
 
   const refTokens = state.saved
     .reduce((total, image) => total + providerVisionTokens(image.width, image.height), 0);
@@ -276,12 +302,12 @@ test('segment_image prices an overview ref normalized to the DSH pixel budget', 
   assert.equal(value.batch.estimatedVisionTokens, refTokens);
 });
 
-test('segment_image sends a projected overview and prices it at the request dimensions', async (t) => {
+test('the overview is the untiled request size and is priced like the untiled file', async (t) => {
   const path = await writeSourceImage(t, 4000, 1000);
   const { ctx, state } = createHost();
-  applyPlugin(ctx, Config({ overviewMaxEdge: 4096 }));
+  applyPlugin(ctx, Config({}));
   assert.ok(state.definition);
-  assert.throws(() => assertImageSentUnchanged('tile', 4000, 1000), RangeError);
+  assert.throws(() => assertTileSentUnchanged(4000, 1000), RangeError);
 
   const value = await state.definition.execute(
     { path, batch_index: 0 },
@@ -291,62 +317,52 @@ test('segment_image sends a projected overview and prices it at the request dime
   assert.ok(overview);
   const overviewImage = state.saved.find((image) => image.name === overview.name);
   assert.ok(overviewImage);
-  assert.deepEqual([overviewImage.width, overviewImage.height], [4000, 1000]);
+  const target = resolveOverviewTarget(4000, 1000);
+  assert.deepEqual(target, { width: 2520, height: 630 });
+  assert.deepEqual([overviewImage.width, overviewImage.height], [target.width, target.height]);
+  assert.notDeepEqual([overviewImage.width, overviewImage.height], [4000, 1000]);
+  assert.equal(
+    providerVisionTokens(overviewImage.width, overviewImage.height),
+    providerVisionTokens(4000, 1000),
+  );
+  assert.equal(providerVisionTokens(4000, 1000), 917);
 
   const expected = state.saved
     .reduce((total, image) => total + providerVisionTokens(image.width, image.height), 0);
   assert.equal(value.batch.estimatedVisionTokens, expected);
 });
 
-function overviewOnlyConfig(value) {
-  return { overviewMaxEdge: { get: () => value } };
-}
+test('resolveOverviewTarget returns the dimensions DSH would request for the untiled source', () => {
+  const cases = [
+    [4000, 3000, 1512, 1134, 1001],
+    [2880, 1620, 1708, 961, 968],
+    [1200, 1600, 1134, 1512, 1010],
+    [1440, 9000, 504, 3150, 977],
+  ];
+  for (const [width, height, targetWidth, targetHeight, tokens] of cases) {
+    const target = resolveOverviewTarget(width, height);
+    assert.deepEqual(target, { width: targetWidth, height: targetHeight }, `${width}x${height}`);
+    assert.equal(providerVisionTokens(target.width, target.height), tokens, `${width}x${height} overview`);
+    assert.equal(providerVisionTokens(width, height), tokens, `${width}x${height} untiled file`);
+  }
 
-test('apply rejects a non-positive, fractional, or non-finite overviewMaxEdge', () => {
-  for (const overviewMaxEdge of [NaN, 0, -5, 800.5]) {
-    const { ctx, state } = createHost();
-    assert.throws(
-      () => applyPlugin(ctx, overviewOnlyConfig(overviewMaxEdge)),
-      (error) => error instanceof RangeError && /overviewMaxEdge/.test(error.message),
-      String(overviewMaxEdge),
-    );
-    assert.equal(state.definition, undefined, String(overviewMaxEdge));
+  for (const [width, height] of [[300, 200], [588, 588], [900, 1200], [1302, 1302]]) {
+    assert.deepEqual(resolveOverviewTarget(width, height), { width, height }, `${width}x${height} keeps its size`);
   }
 });
 
-test('apply rejects an overviewMaxEdge above the 4096 px request limit', () => {
+test('the single whole-source image of a fallback plan is exempt from the tile guard', async (t) => {
+  const path = await writeSourceImage(t, 300, 200);
   const { ctx, state } = createHost();
-  assert.throws(
-    () => applyPlugin(ctx, overviewOnlyConfig(5000)),
-    (error) => error instanceof RangeError && /overviewMaxEdge/.test(error.message),
+  applyPlugin(ctx, Config({}));
+  assert.ok(state.definition);
+  assert.throws(() => assertTileSentUnchanged(300, 200), RangeError);
+
+  const value = await state.definition.execute(
+    { path, batch_index: 0 },
+    executionContext(),
   );
-  assert.equal(state.definition, undefined);
-});
-
-test('apply accepts an overviewMaxEdge at the 4096 px request limit', () => {
-  const { ctx, state } = createHost();
-  assert.doesNotThrow(() => applyPlugin(ctx, overviewOnlyConfig(4096)));
-  assert.ok(state.definition);
-});
-
-test('segment_image rejects a live overviewMaxEdge outside the request limit on every call', async (t) => {
-  const path = await writeSourceImage(t, 16, 12);
-  const { ctx, state } = createHost();
-  const config = Config({});
-  applyPlugin(ctx, config);
-  assert.ok(state.definition);
-
-  const volatileWrite = Symbol.for('cosmokit.volatile.write');
-  for (const overviewMaxEdge of [NaN, 0, -5, 800.5, 5000]) {
-    config.overviewMaxEdge[volatileWrite](overviewMaxEdge);
-    await assert.rejects(
-      state.definition.execute(
-        { path, batch_index: 0 },
-        executionContext(),
-      ),
-      (error) => error instanceof RangeError && /overviewMaxEdge/.test(error.message),
-      String(overviewMaxEdge),
-    );
-  }
-  assert.equal(state.saveCalls, 0);
+  assert.equal(value.plan.mode, 'single');
+  assert.deepEqual(value.images.map((image) => image.kind), ['source']);
+  assert.equal(state.saveCalls, 1);
 });

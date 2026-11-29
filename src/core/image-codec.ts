@@ -133,18 +133,6 @@ export async function readImage(input: Uint8Array): Promise<RasterImage> {
   return image;
 }
 
-export function resizeToFit(image: RasterImage, maxWidth: number, maxHeight: number): RasterImage {
-  const resized = image.clone();
-  const scale = Math.min(1, maxWidth / image.width, maxHeight / image.height);
-  if (scale < 1) {
-    resized.resize(
-      Math.max(1, Math.round(image.width * scale)),
-      Math.max(1, Math.round(image.height * scale)),
-    );
-  }
-  return resized;
-}
-
 export async function encodePng(image: RasterImage, compressionLevel: number): Promise<Buffer> {
   return image.getBuffer(compressionLevel);
 }

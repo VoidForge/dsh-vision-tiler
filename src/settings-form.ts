@@ -6,11 +6,8 @@
  * the same functions the tests drive.
  */
 
-/** The per-side request limit the Host applies to the overview. */
-export const MAX_OVERVIEW_EDGE = 4096;
-
 /** Control family for one configuration field. */
-export type FieldKind = 'number' | 'integer' | 'boolean' | 'enum' | 'lines';
+export type FieldKind = 'number' | 'integer' | 'boolean' | 'lines';
 
 /** A staged control value: input text or a checkbox state. */
 export type EditValue = string | boolean;
@@ -44,16 +41,12 @@ export interface FieldSpec {
 
 /** Every field the form edits, in display order. */
 export const FIELDS: readonly FieldSpec[] = [
-  { key: 'targetTilePixels', kind: 'integer', min: 16384 },
   { key: 'overlapRatio', kind: 'number', min: 0, max: 0.499 },
   { key: 'minOverlapPixels', kind: 'integer', min: 1 },
   { key: 'maxTotalTiles', kind: 'integer', min: 1 },
   { key: 'maxImagesPerBatch', kind: 'integer', min: 2 },
   { key: 'includeOverview', kind: 'boolean' },
-  { key: 'overviewMaxEdge', kind: 'integer', min: 1, max: MAX_OVERVIEW_EDGE },
-  { key: 'defaultStrategy', kind: 'enum', options: ['adaptive', 'uniform'] },
-  { key: 'detailCropCount', kind: 'integer', min: 0, max: 16 },
-  { key: 'detailCropSide', kind: 'integer', min: 256, max: 1024 },
+  { key: 'maxTileAspectRatio', kind: 'integer', min: 1, max: 64 },
   { key: 'models', kind: 'lines' },
 ];
 
@@ -90,7 +83,6 @@ export function isEdited(edits: Record<string, EditValue>, key: string): boolean
 export function displayValue(spec: FieldSpec, value: unknown): EditValue {
   if (spec.kind === 'boolean') return value === true;
   if (spec.kind === 'lines') return Array.isArray(value) ? value.join('\n') : '';
-  if (spec.kind === 'enum') return typeof value === 'string' ? value : String(spec.options?.[0] ?? '');
   return typeof value === 'number' ? String(value) : '';
 }
 
@@ -102,7 +94,6 @@ export function displayValue(spec: FieldSpec, value: unknown): EditValue {
  */
 export function parseField(spec: FieldSpec, raw: EditValue): ParsedField {
   if (spec.kind === 'boolean') return { kind: 'set', value: raw === true };
-  if (spec.kind === 'enum') return { kind: 'set', value: String(raw) };
   if (spec.kind === 'lines') {
     return {
       kind: 'set',

@@ -116,8 +116,7 @@ const CSS = `
 .vt-label { font-weight:500; }
 .vt-hint { margin:0; font-size:12px; line-height:1.5; color:var(--dsw-alias-label-secondary); }
 .vt-number { width:112px; flex:none; padding:5px 8px; font:inherit; color:var(--dsw-alias-label-primary); background:var(--dsw-alias-bg-layer-1); border:1px solid var(--dsw-alias-border-l1); border-radius:6px; }
-.vt-select { min-width:132px; flex:none; padding:5px 8px; font:inherit; color:var(--dsw-alias-label-primary); background:var(--dsw-alias-bg-layer-1); border:1px solid var(--dsw-alias-border-l1); border-radius:6px; }
-.vt-number:focus-visible, .vt-select:focus-visible, .vt-textarea:focus-visible { outline:2px solid var(--dsw-alias-brand-primary); outline-offset:1px; }
+.vt-number:focus-visible, .vt-textarea:focus-visible { outline:2px solid var(--dsw-alias-brand-primary); outline-offset:1px; }
 .vt-textarea { width:100%; margin-top:6px; padding:6px 8px; font-size:12px; line-height:1.5; font-family:Consolas,var(--ds-font-family-code, "SF Mono", "JetBrains Mono", "Fira Code", "Liberation Mono", Menlo, monospace); color:var(--dsw-alias-label-primary); background:var(--dsw-alias-bg-layer-1); border:1px solid var(--dsw-alias-border-l1); border-radius:6px; resize:vertical; }
 .vt-check { width:16px; height:16px; margin:0; accent-color:var(--dsw-alias-brand-primary); flex:none; }
 .vt-error { margin:0; font-size:12px; line-height:1.5; color:var(--dsw-alias-state-error-primary); }
@@ -220,18 +219,6 @@ function factory(require: (name: string) => unknown): ClientPlugin {
             disabled,
             onChange: (event: ChangeEvent<{ checked: boolean }>) => { edit(spec.key, event.target.checked); },
           }));
-      }
-      if (spec.kind === 'enum') {
-        const options = (spec.options ?? []).map((option) => h('option', { key: option, value: option },
-          t(`strategy${option.charAt(0).toUpperCase()}${option.slice(1)}`)));
-        return h('div', { className: 'vt-row', key: spec.key }, main,
-          h('select', {
-            id,
-            className: 'vt-select',
-            value: String(value),
-            disabled,
-            onChange: (event: ChangeEvent<{ value: string }>) => { edit(spec.key, event.target.value); },
-          }, ...options));
       }
       if (spec.kind === 'lines') {
         return h('div', { className: 'vt-row vt-row-block', key: spec.key }, main,

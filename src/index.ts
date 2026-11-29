@@ -9,13 +9,13 @@ import type { JsonValue } from '@deepseek-ai/dsh-util-values';
 import z from '@deepseek-ai/schemastery';
 import { prepareImageBatch } from './core/image-tiler.js';
 import { DEFAULT_MODEL_PREFIXES, modelMatches } from './models.js';
-import type { TileRect, TilingStrategy } from './core/types.js';
+import type { TileRect } from './core/types.js';
 import {
-  assertImageSentUnchanged,
+  assertTileSentUnchanged,
   assertVisionAccounting,
   MAX_IMAGE_VISION_TOKENS,
-  MAX_REQUEST_IMAGE_SIDE,
   providerVisionTokens,
+  resolveOverviewTarget,
 } from './vision-accounting.js';
 
 /** A configuration value whose current value can change without remounting the plugin. */
@@ -24,28 +24,21 @@ interface Live<T> {
 }
 
 export interface Config {
-  targetTilePixels: Live<number>;
   overlapRatio: Live<number | undefined>;
   minOverlapPixels: Live<number>;
   maxTotalTiles: Live<number>;
   maxImagesPerBatch: Live<number>;
   includeOverview: Live<boolean>;
-  overviewMaxEdge: Live<number>;
-  defaultStrategy: Live<TilingStrategy>;
-  detailCropCount: Live<number | undefined>;
-  detailCropSide: Live<number>;
+  maxTileAspectRatio: Live<number>;
   models: Live<readonly string[]>;
 }
 
 export const Config = z.object({
-  targetTilePixels: z.number().step(1).min(16384).default(768 * 768)
-    .description('Target area of one coverage tile in pixels. A 768x768 tile costs 382 DeepSeek vision tokens.')
+  overlapRatio: z.number().min(0).max(0.499).default(0.1)
+    .description('Tile overlap as a fraction of the tile side when the model does not pass overlap_ratio. A model-supplied value is clamped to 0..0.4; the setting itself is not clamped. The effective overlap is rounded up to a whole 42 px vision-token cell.')
     .volatile(),
-  overlapRatio: z.number().min(0).max(0.499)
-    .description('Default tile overlap as a fraction of the tile size when the model does not pass overlap_ratio. A model-supplied value is clamped to 0..0.4; the setting itself is not clamped.')
-    .volatile(),
-  minOverlapPixels: z.number().step(1).min(1).default(64)
-    .description('Smallest overlap between neighbouring tiles, in pixels.')
+  minOverlapPixels: z.number().step(1).min(1).default(42)
+    .description('Smallest overlap between neighbouring tiles, in pixels. The DeepSeek-V4.1-Flash tokenizer works in 3 x 14 px patches, so a multiple of 42 keeps the overlap on the token grid; any other value is rounded up to the next multiple.')
     .volatile(),
   maxTotalTiles: z.number().step(1).min(1).default(256)
     .description('Upper bound on coverage tiles before the tool refuses the image.')
@@ -54,19 +47,10 @@ export const Config = z.object({
     .description('Images returned per call, including the overview.')
     .volatile(),
   includeOverview: z.boolean().default(true)
-    .description('Return a downscaled global overview with every batch.')
+    .description('Return the whole image as the model would receive it without tiling, at the size DSH requests for it. Omitted when one coverage tile already spans the whole image, because the overview would only duplicate it.')
     .volatile(),
-  overviewMaxEdge: z.number().step(1).min(1).max(MAX_REQUEST_IMAGE_SIDE).default(800)
-    .description('Longest edge of the overview in pixels, at most the 4096 px request limit.')
-    .volatile(),
-  defaultStrategy: z.union(['adaptive', 'uniform']).default('adaptive')
-    .description('Tiling strategy when the caller does not choose one. uniform reproduces v1 geometry.')
-    .volatile(),
-  detailCropCount: z.number().step(1).min(0).max(16)
-    .description('Dense-region detail crops. Defaults to 1 for adaptive and 0 for uniform.')
-    .volatile(),
-  detailCropSide: z.number().step(1).min(256).max(1024).default(512)
-    .description('Side of one dense-region detail crop, in pixels.')
+  maxTileAspectRatio: z.number().step(1).min(1).max(64).default(49)
+    .description('Upper bound on a tile longer side divided by its shorter side. 49 admits every shape the token budget allows; lowering it trades vision tokens for squarer tiles.')
     .volatile(),
   models: z.array(z.string()).default([...DEFAULT_MODEL_PREFIXES])
     .description('Model id prefixes this tool is offered for, for example deepseek-flash or deepseek-v4.1. The earlier deepseek-v4-flash and deepseek-v4-pro ids are not included by default. "*" allows every model. An empty list hides the tool.')
@@ -74,7 +58,7 @@ export const Config = z.object({
 });
 
 interface StoredRenderedImage {
-  kind: 'overview' | 'tile' | 'detail';
+  kind: 'overview' | 'tile' | 'source';
   name: string;
   attachment: ImageAttachmentRef;
   tile?: TileRect;
@@ -85,7 +69,7 @@ interface SegmentImageResult {
   source: string;
   original: { width: number; height: number; bytes: number };
   plan: {
-    strategy: TilingStrategy;
+    mode: 'single' | 'tiled';
     rows: number;
     columns: number;
     totalTiles: number;
@@ -96,7 +80,8 @@ interface SegmentImageResult {
     coverageRatio: number;
     uncoveredPixels: number;
     duplicatedRatio: number;
-    detailTiles: number;
+    tokensPerTile: number;
+    totalImageTokens: number;
   };
   batch: {
     index: number;
@@ -169,31 +154,40 @@ function clampOverlapRatio(value: number): number {
 function renderResult(value: JsonValue): ContentBlock[] {
   const result = value as unknown as SegmentImageResult;
   const complete = result.batch.remainingIndices.length === 0 && result.batch.index === 0;
+  const single = result.plan.mode === 'single';
   const followup = result.batch.remainingIndices.length > 0
-    ? `还需使用相同 path、strategy 与 overlap_ratio，并依次设置 batch_index=${result.batch.remainingIndices.join(', ')}。`
+    ? `还需使用相同 path 与 overlap_ratio，并依次设置 batch_index=${result.batch.remainingIndices.join(', ')}。`
     : result.batch.index > 0
       ? '这是后续批次；只有确认此前批次也已读取，才能声称整图读取完成。'
       : '全部切片均在本批。';
+  const tokenLine = `本批视觉 token 预估 ${result.batch.estimatedVisionTokens}，上限 ${result.batch.visionTokenCap}。`;
   const lines = [
     `图像集 ${result.imageSetId}；原图 ${result.original.width}×${result.original.height}。`,
-    `策略 ${result.plan.strategy}；几何覆盖率 ${(result.plan.coverageRatio * 100).toFixed(4)}%，未覆盖像素 ${result.plan.uncoveredPixels}；重叠覆盖 ${(result.plan.duplicatedRatio * 100).toFixed(2)}%。`,
-    `基础覆盖切片 ${result.plan.totalTiles} 张，密集区域放大切片 ${result.plan.detailTiles} 张。`,
-    `当前批次 ${result.batch.index + 1}/${result.batch.count}，包含切片：${result.batch.tileIds.join(', ')}。`,
-    `本批视觉 token 预估 ${result.batch.estimatedVisionTokens}，上限 ${result.batch.visionTokenCap}。`,
-    followup,
-    '阅读要求：先看 OVERVIEW，再按坐标逐一检查 BASE 切片，最后用 DETAIL 放大切片复核小字；合并重叠重复内容。回答时列出 seen_tiles、edge_checks 和 uncertain_regions。',
-    complete ? '本批包含整幅图像集。' : '不要在剩余批次读完前声称已完整读取整图。',
   ];
+  if (single) {
+    lines.push('警告：图像无法按 42 像素单元无损分块，已作为整图单张发送，提供方可能对其缩放。');
+    lines.push(tokenLine);
+  } else {
+    lines.push(`几何覆盖率 ${(result.plan.coverageRatio * 100).toFixed(4)}%，未覆盖像素 ${result.plan.uncoveredPixels}；重叠覆盖 ${(result.plan.duplicatedRatio * 100).toFixed(2)}%。`);
+    lines.push(`覆盖切片 ${result.plan.totalTiles} 张（每张 ${result.plan.tileWidth}×${result.plan.tileHeight} 像素，横向重叠 ${result.plan.overlapX}、纵向重叠 ${result.plan.overlapY} 像素）。`);
+    lines.push(`当前批次 ${result.batch.index + 1}/${result.batch.count}，包含切片：${result.batch.tileIds.join(', ')}。`);
+    lines.push(tokenLine);
+    lines.push(followup);
+    lines.push('阅读要求：先看 OVERVIEW，再按坐标逐一检查 BASE 切片；合并重叠重复内容。回答时列出 seen_tiles、edge_checks 和 uncertain_regions。');
+    lines.push(complete ? '本批包含整幅图像集。' : '不要在剩余批次读完前声称已完整读取整图。');
+  }
   const blocks: ContentBlock[] = [{ type: 'text', text: lines.join('\n') }];
 
   for (const image of result.images) {
     if (image.kind === 'overview') {
-      blocks.push({ type: 'text', text: `OVERLAY/OVERVIEW：${image.name}` });
+      blocks.push({ type: 'text', text: `OVERVIEW：${image.name}` });
+    } else if (image.kind === 'source') {
+      blocks.push({ type: 'text', text: `SOURCE：${image.name}（整图，未分块）` });
     } else if (image.tile) {
       const tile = image.tile;
       blocks.push({
         type: 'text',
-        text: `${image.kind === 'detail' ? 'DETAIL' : 'BASE'} ${tile.id}：原图坐标 x=${tile.left}..${tile.left + tile.width - 1}, y=${tile.top}..${tile.top + tile.height - 1}`,
+        text: `BASE ${tile.id}：原图坐标 x=${tile.left}..${tile.left + tile.width - 1}, y=${tile.top}..${tile.top + tile.height - 1}`,
       });
     }
     blocks.push({ type: 'image', attachment: image.attachment });
@@ -209,26 +203,8 @@ interface SettingsPolicy {
   configure(presentation: { auto?: boolean }, owner: unknown): () => void;
 }
 
-/**
- * Validate the overview edge against the per-side request limit.
- * @param value Configured longest edge in pixels.
- * @returns The accepted value.
- */
-function assertOverviewMaxEdge(value: number): number {
-  if (!Number.isInteger(value) || value <= 0) {
-    throw new RangeError(`overviewMaxEdge must be a positive integer, got ${String(value)}`);
-  }
-  if (value > MAX_REQUEST_IMAGE_SIDE) {
-    throw new RangeError(
-      `overviewMaxEdge ${value} exceeds the ${MAX_REQUEST_IMAGE_SIDE} px per-side request limit`,
-    );
-  }
-  return value;
-}
-
 export function apply(ctx: Context, config: Config): void {
   assertVisionAccounting();
-  assertOverviewMaxEdge(config.overviewMaxEdge.get());
   ctx.inject(['settings'], (child) => {
     const settings = (child as unknown as { settings: SettingsPolicy }).settings;
     child.effect(
@@ -242,7 +218,7 @@ export function apply(ctx: Context, config: Config): void {
     description: [
       'Read a high-resolution local image without first downscaling the whole image.',
       'The tool returns an overview plus overlapping tiles with verified 100% geometric coverage.',
-      'For batchCount > 1, call again with the same path, strategy, and overlap_ratio, and every remaining batch_index before claiming complete inspection.',
+      'For batchCount > 1, call again with the same path and overlap_ratio, and every remaining batch_index before claiming complete inspection.',
     ].join(' '),
     parameters: {
       path: {
@@ -252,16 +228,11 @@ export function apply(ctx: Context, config: Config): void {
       },
       overlap_ratio: {
         type: 'number',
-        description: 'Overlap between neighbouring tiles as a fraction of the tile size, clamped to 0..0.4. Default: the overlapRatio setting, else 0.15.',
+        description: 'Overlap between neighbouring tiles as a fraction of the tile side, clamped to 0..0.4. Default: the overlapRatio setting, 0.1 unless configured. The effective overlap is rounded up to a whole 42 px vision-token cell.',
       },
       batch_index: {
         type: 'integer',
         description: 'Zero-based batch to return. Start at 0 and request all remaining indices.',
-      },
-      strategy: {
-        type: 'string',
-        enum: ['uniform', 'adaptive'],
-        description: 'uniform reproduces v1; adaptive moves seams toward low-density rows and adds dense-region detail crops. Default: adaptive.',
       },
     },
     output: {
@@ -274,6 +245,9 @@ export function apply(ctx: Context, config: Config): void {
       if ((args as { mode?: unknown }).mode !== undefined) {
         throw new ToolArgsError(['mode is not supported; pass overlap_ratio instead']);
       }
+      if ((args as { strategy?: unknown }).strategy !== undefined) {
+        throw new ToolArgsError(['strategy is no longer supported; every plan uses the aligned tile grid']);
+      }
       const absolutePath = await resolveImagePath(ctx, exec, args.path);
       const overlapRatio = args.overlap_ratio === undefined
         ? config.overlapRatio.get()
@@ -284,21 +258,18 @@ export function apply(ctx: Context, config: Config): void {
         ctx.attachments.imageLimits.maxImagesPerMessage,
       );
       const prepared = await prepareImageBatch(data, {
-        strategy: (args.strategy ?? config.defaultStrategy.get()) as TilingStrategy,
         batchIndex: args.batch_index ?? 0,
-        targetTilePixels: config.targetTilePixels.get(),
         overlapRatio,
         minOverlapPixels: config.minOverlapPixels.get(),
         maxTotalTiles: config.maxTotalTiles.get(),
+        maxTileAspectRatio: config.maxTileAspectRatio.get(),
         maxImagesPerBatch,
         includeOverview: config.includeOverview.get(),
-        overviewMaxEdge: assertOverviewMaxEdge(config.overviewMaxEdge.get()),
-        detailCropCount: config.detailCropCount.get(),
-        detailCropSide: config.detailCropSide.get(),
+        overviewTarget: resolveOverviewTarget,
         signal: exec.signal,
       });
       for (const image of prepared.images) {
-        if (image.kind !== 'overview') assertImageSentUnchanged(image.kind, image.width, image.height);
+        if (image.kind === 'tile') assertTileSentUnchanged(image.width, image.height);
       }
       const refs = await ctx.attachments.saveImages(prepared.images.map((image) => ({
         data: image.data,
@@ -325,7 +296,7 @@ export function apply(ctx: Context, config: Config): void {
           bytes: prepared.sourceBytes,
         },
         plan: {
-          strategy: prepared.strategy,
+          mode: prepared.plan.mode,
           rows: prepared.plan.rows,
           columns: prepared.plan.columns,
           totalTiles: prepared.plan.tiles.length,
@@ -336,7 +307,8 @@ export function apply(ctx: Context, config: Config): void {
           coverageRatio: prepared.plan.audit.coverageRatio,
           uncoveredPixels: prepared.plan.audit.uncoveredPixels,
           duplicatedRatio: prepared.plan.audit.duplicatedRatio,
-          detailTiles: prepared.detailTiles.length,
+          tokensPerTile: prepared.plan.tokensPerTile,
+          totalImageTokens: prepared.plan.totalImageTokens,
         },
         batch: {
           index: prepared.batchIndex,

@@ -6,6 +6,7 @@ import { join } from 'node:path';
 import { Jimp, JimpMime } from 'jimp';
 import { ToolArgsError } from '@deepseek-ai/dsh-tools';
 import { Config, apply as applyPlugin } from '../lib/index.js';
+import { alignToTokenCell } from '../lib/core/index.js';
 
 async function imageFixture(t, {
   width,
@@ -88,13 +89,13 @@ async function mountWithEnsureSpy(t) {
     },
   };
 
-  const state = mount({ defaultStrategy: 'uniform', detailCropCount: 0 }, { workingDirectory });
+  const state = mount({}, { workingDirectory });
   return { state, ensureCalls };
 }
 
 test('clamps a call overlap_ratio to 0..0.4 and fingerprints the clamped value', async (t) => {
   const { path } = await imageFixture(t, { width: 2000, height: 2000 });
-  const state = mount({ defaultStrategy: 'uniform', detailCropCount: 0, includeOverview: false });
+  const state = mount({ includeOverview: false });
   const run = (overlap_ratio) => state.definition.execute(
     overlap_ratio === undefined ? { path } : { path, overlap_ratio },
     executionContext(),
@@ -124,17 +125,21 @@ test('clamps a call overlap_ratio to 0..0.4 and fingerprints the clamped value',
 
 test('uses the overlapRatio setting as-is when the call omits overlap_ratio', async (t) => {
   const { path } = await imageFixture(t, { width: 2000, height: 2000 });
-  const common = { defaultStrategy: 'uniform', detailCropCount: 0, includeOverview: false };
+  const common = { includeOverview: false };
   const run = async (config, args = {}) => mount(config).definition.execute(
     { path, ...args },
     executionContext(),
   );
 
+  const overlapOf = (plan, ratio) => alignToTokenCell(Math.max(42, Math.round(ratio * plan.tileWidth)));
+
   const configured = await run({ ...common, overlapRatio: 0.3 });
-  assert.equal(configured.plan.overlapX, Math.round(configured.plan.tileWidth * 0.3));
+  assert.equal(configured.plan.overlapX, overlapOf(configured.plan, 0.3));
+  assert.ok(configured.plan.overlapX > 0);
 
   const zero = await run({ ...common, overlapRatio: 0 });
   const explicitZero = await run(common, { overlap_ratio: 0 });
+  assert.equal(zero.plan.overlapX, overlapOf(zero.plan, 0));
   assert.deepEqual(
     [zero.plan.overlapX, zero.plan.overlapY],
     [explicitZero.plan.overlapX, explicitZero.plan.overlapY],
@@ -142,20 +147,20 @@ test('uses the overlapRatio setting as-is when the call omits overlap_ratio', as
   assert.equal(zero.imageSetId, explicitZero.imageSetId);
 
   const fallback = await run(common);
-  assert.equal(fallback.plan.overlapX, Math.round(fallback.plan.tileWidth * 0.15));
+  assert.equal(fallback.plan.overlapX, overlapOf(fallback.plan, 0.1));
   assert.notEqual(zero.plan.overlapX, fallback.plan.overlapX);
 
   const aboveMax = await run({ ...common, overlapRatio: 0.45 });
   const clamped = await run(common, { overlap_ratio: 0.45 });
-  assert.equal(aboveMax.plan.overlapX, Math.round(aboveMax.plan.tileWidth * 0.45));
-  assert.equal(clamped.plan.overlapX, Math.round(clamped.plan.tileWidth * 0.4));
+  assert.equal(aboveMax.plan.overlapX, overlapOf(aboveMax.plan, 0.45));
+  assert.equal(clamped.plan.overlapX, overlapOf(clamped.plan, 0.4));
   assert.ok(aboveMax.plan.overlapX > clamped.plan.overlapX);
   assert.notEqual(aboveMax.imageSetId, clamped.imageSetId);
 });
 
 test('rejects the removed mode argument before reading the image or saving attachments', async (t) => {
   const { directory } = await imageFixture(t, { width: 300, height: 200 });
-  const state = mount({ defaultStrategy: 'uniform', detailCropCount: 0 });
+  const state = mount();
 
   await assert.rejects(
     state.definition.execute(
@@ -168,7 +173,7 @@ test('rejects the removed mode argument before reading the image or saving attac
 });
 
 test('rejects mode: null before reading the image or saving attachments', async () => {
-  const state = mount({ defaultStrategy: 'uniform', detailCropCount: 0 });
+  const state = mount();
 
   await assert.rejects(
     state.definition.execute(
@@ -190,12 +195,12 @@ test('reads an absolute path without an agent and without the working-directory 
     },
   };
 
-  const withService = mount({ defaultStrategy: 'uniform', detailCropCount: 0 }, { workingDirectory });
+  const withService = mount({}, { workingDirectory });
   const value = await withService.definition.execute({ path, batch_index: 0 }, executionContext());
   assert.equal(value.plan.coverageRatio, 1);
   assert.equal(ensureCalls.length, 0);
 
-  const withoutService = mount({ defaultStrategy: 'uniform', detailCropCount: 0 });
+  const withoutService = mount();
   const fallback = await withoutService.definition.execute({ path, batch_index: 0 }, executionContext());
   assert.equal(fallback.plan.coverageRatio, 1);
 });
@@ -212,7 +217,7 @@ test('resolves a relative path under the directory returned by workingDirectory.
     },
   };
 
-  const state = mount({ defaultStrategy: 'uniform', detailCropCount: 0 }, { workingDirectory });
+  const state = mount({}, { workingDirectory });
   const value = await state.definition.execute(
     { path: join('nested', 'source.png'), batch_index: 0 },
     executionContext({ agent, signal }),
@@ -227,7 +232,7 @@ test('resolves a relative path under the directory returned by workingDirectory.
 });
 
 test('rejects a relative path when the execution context has no agent', async () => {
-  const state = mount({ defaultStrategy: 'uniform', detailCropCount: 0 });
+  const state = mount();
 
   await assert.rejects(
     state.definition.execute({ path: 'source.png', batch_index: 0 }, executionContext()),
@@ -279,19 +284,19 @@ test('rejects a Windows root-relative path before resolving or saving', async (t
 
 test('fingerprints the resolved overlap ratio when the call omits it', async (t) => {
   const { path } = await imageFixture(t, { width: 900, height: 1200 });
-  const state = mount({ defaultStrategy: 'uniform', detailCropCount: 0, includeOverview: false });
+  const state = mount({ includeOverview: false });
   const run = (args) => state.definition.execute({ path, ...args }, executionContext());
 
   const omitted = await run({});
-  const explicit = await run({ overlap_ratio: 0.15 });
-  const different = await run({ overlap_ratio: 0.18 });
+  const explicit = await run({ overlap_ratio: 0.1 });
+  const different = await run({ overlap_ratio: 0.15 });
 
   assert.equal(omitted.imageSetId, explicit.imageSetId);
   assert.notEqual(omitted.imageSetId, different.imageSetId);
-  assert.notEqual(omitted.plan.overlapX, different.plan.overlapX);
+  assert.notEqual(omitted.plan.overlapY, different.plan.overlapY);
 });
 
-test('adaptive runs without mode and adds detail crops while uniform adds none', async (t) => {
+test('every plan uses the aligned tile grid and the result has no strategy or detail fields', async (t) => {
   const { path } = await imageFixture(t, {
     width: 1200,
     height: 1800,
@@ -299,26 +304,64 @@ test('adaptive runs without mode and adds detail crops while uniform adds none',
       image.composite(new Jimp({ width: 500, height: 350, color: 0x111111ff }), 650, 1200);
     },
   });
-  const state = mount({ detailCropCount: 2 });
+  const state = mount();
+  const args = { path, batch_index: 0 };
+  const value = await state.definition.execute(args, executionContext());
 
-  const adaptive = await state.definition.execute({ path, strategy: 'adaptive' }, executionContext());
-  assert.equal(adaptive.plan.strategy, 'adaptive');
-  assert.equal(adaptive.plan.coverageRatio, 1);
-  assert.equal(adaptive.plan.uncoveredPixels, 0);
-  assert.ok(adaptive.plan.detailTiles > 0);
-  assert.ok(adaptive.images.some((image) => image.kind === 'tile'));
-  assert.ok(adaptive.images.some((image) => image.kind === 'detail'));
+  assert.equal(value.plan.mode, 'tiled');
+  assert.equal(Object.hasOwn(value.plan, 'strategy'), false);
+  assert.equal(Object.hasOwn(value.plan, 'detailTiles'), false);
+  assert.equal(value.plan.coverageRatio, 1);
+  assert.equal(value.plan.uncoveredPixels, 0);
+  assert.equal(value.images[0].kind, 'overview');
+  assert.ok(value.images.length > 1);
+  assert.ok(value.images.slice(1).every((image) => image.kind === 'tile'));
+  assert.equal(value.images.some((image) => image.kind === 'detail'), false);
 
-  const uniform = await state.definition.execute({ path, strategy: 'uniform' }, executionContext());
-  assert.equal(uniform.plan.strategy, 'uniform');
-  assert.equal(uniform.plan.coverageRatio, 1);
-  assert.equal(uniform.plan.detailTiles, 0);
-  assert.equal(uniform.images.some((image) => image.kind === 'detail'), false);
+  const blocks = state.definition.output.render(args, value);
+  const text = blocks.filter((block) => block.type === 'text').map((block) => block.text).join('\n');
+  assert.match(text, /OVERVIEW/);
+  assert.match(text, /BASE /);
+  assert.doesNotMatch(text, /DETAIL/);
+  assert.doesNotMatch(text, /strategy/i);
 });
 
-test('multi-batch guidance names the path, strategy and overlap_ratio to keep', async (t) => {
+test('a fallback plan renders a SOURCE label and no overview label', async (t) => {
+  const { path } = await imageFixture(t, { width: 300, height: 200 });
+  const state = mount();
+  const args = { path, batch_index: 0 };
+  const value = await state.definition.execute(args, executionContext());
+
+  assert.equal(value.plan.mode, 'single');
+  assert.deepEqual(value.images.map((image) => image.kind), ['source']);
+
+  const blocks = state.definition.output.render(args, value);
+  const text = blocks.filter((block) => block.type === 'text').map((block) => block.text).join('\n');
+  assert.match(text, /SOURCE/);
+  assert.doesNotMatch(text, /OVERVIEW/);
+  assert.doesNotMatch(text, /BASE /);
+});
+
+test('rejects the removed strategy argument before reading the image or saving attachments', async (t) => {
+  const { directory } = await imageFixture(t, { width: 300, height: 200 });
+  const state = mount();
+
+  for (const strategy of ['adaptive', 'uniform', null]) {
+    await assert.rejects(
+      state.definition.execute(
+        { path: join(directory, 'missing.png'), strategy, batch_index: 0 },
+        executionContext(),
+      ),
+      (error) => error instanceof ToolArgsError && /strategy/.test(error.message),
+      String(strategy),
+    );
+  }
+  assert.equal(state.saveCalls, 0);
+});
+
+test('multi-batch guidance names the path and overlap_ratio to keep', async (t) => {
   const { path } = await imageFixture(t, { width: 900, height: 1200 });
-  const state = mount({ defaultStrategy: 'uniform', detailCropCount: 0, maxImagesPerBatch: 2 });
+  const state = mount({ maxImagesPerBatch: 2 });
   const args = { path, batch_index: 0 };
 
   const value = await state.definition.execute(args, executionContext());
@@ -330,6 +373,6 @@ test('multi-batch guidance names the path, strategy and overlap_ratio to keep', 
     .map((block) => block.text)
     .join('\n');
   assert.match(text, /path/);
-  assert.match(text, /strategy/);
   assert.match(text, /overlap_ratio/);
+  assert.doesNotMatch(text, /strategy/i);
 });

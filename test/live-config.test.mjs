@@ -5,6 +5,8 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { Jimp, JimpMime } from 'jimp';
 import { Config, apply as applyPlugin } from '../lib/index.js';
+import { alignToTokenCell } from '../lib/core/index.js';
+import { resolveOverviewTarget } from '../lib/vision-accounting.js';
 
 const VOLATILE_WRITE = Symbol.for('cosmokit.volatile.write');
 
@@ -85,78 +87,73 @@ function overviewSavedSince(state, start) {
     .find((image) => image.name.endsWith('-overview.png'));
 }
 
-test('execute reads targetTilePixels at call time', async (t) => {
-  const path = await writePng(t, 900, 1200);
+/** The overlap the planner assigns one axis for a ratio and a minimum, aligned to the 42 px grid. */
+function expectedOverlap(ratio, minOverlapPixels, side) {
+  return alignToTokenCell(Math.max(minOverlapPixels, Math.round(ratio * side)));
+}
+
+test('execute reads maxTileAspectRatio at call time', async (t) => {
+  const path = await writePng(t, 5000, 1200);
   const { ctx, state } = createHost();
-  const config = Config({
-    targetTilePixels: 262144,
-    defaultStrategy: 'uniform',
-    detailCropCount: 0,
-  });
+  const config = Config({ maxTileAspectRatio: 1 });
   applyPlugin(ctx, config);
 
-  const first = await execute(state, path);
-  assert.equal(first.plan.tileWidth, 512);
-  assert.equal(first.plan.totalTiles, 6);
+  const square = await execute(state, path);
+  assert.equal(square.plan.tileWidth, square.plan.tileHeight);
+  assert.ok(square.plan.totalTiles > 1);
 
-  config.targetTilePixels[VOLATILE_WRITE](589824);
-  const second = await execute(state, path);
-  assert.equal(second.plan.tileWidth, 768);
-  assert.equal(second.plan.totalTiles, 4);
+  config.maxTileAspectRatio[VOLATILE_WRITE](49);
+  const free = await execute(state, path);
+  assert.ok(free.plan.tileWidth > free.plan.tileHeight);
+  assert.notEqual(free.plan.tileWidth, square.plan.tileWidth);
+  assert.ok(free.plan.totalImageTokens < square.plan.totalImageTokens);
 });
 
 test('execute reads overlapRatio and minOverlapPixels at call time', async (t) => {
   const path = await writePng(t, 900, 1200);
   const { ctx, state } = createHost();
-  const config = Config({
-    targetTilePixels: 589824,
-    overlapRatio: 0.3,
-    minOverlapPixels: 1,
-    defaultStrategy: 'uniform',
-    detailCropCount: 0,
-  });
+  const config = Config({ overlapRatio: 0.3, minOverlapPixels: 1 });
   applyPlugin(ctx, config);
 
-  assert.equal((await execute(state, path)).plan.overlapX, 230);
+  const wide = (await execute(state, path)).plan;
+  assert.ok(wide.columns > 1);
+  assert.ok(wide.rows > 1);
+  assert.equal(wide.overlapX, expectedOverlap(0.3, 1, wide.tileWidth));
+  assert.equal(wide.overlapY, expectedOverlap(0.3, 1, wide.tileHeight));
 
   config.overlapRatio[VOLATILE_WRITE](0.05);
-  assert.equal((await execute(state, path)).plan.overlapX, 38);
+  const narrow = (await execute(state, path)).plan;
+  assert.equal(narrow.overlapX, expectedOverlap(0.05, 1, narrow.tileWidth));
+  assert.equal(narrow.overlapY, expectedOverlap(0.05, 1, narrow.tileHeight));
+  assert.ok(narrow.overlapX < wide.overlapX);
 
   config.overlapRatio[VOLATILE_WRITE](0);
-  config.minOverlapPixels[VOLATILE_WRITE](10);
-  assert.equal((await execute(state, path)).plan.overlapX, 10);
+  config.minOverlapPixels[VOLATILE_WRITE](252);
+  const floored = (await execute(state, path)).plan;
+  assert.equal(floored.overlapX, expectedOverlap(0, 252, floored.tileWidth));
+  assert.equal(floored.overlapY, expectedOverlap(0, 252, floored.tileHeight));
+  assert.equal(floored.overlapX, 252);
 });
 
 test('execute reads maxTotalTiles at call time', async (t) => {
-  const path = await writePng(t, 500, 500);
+  const path = await writePng(t, 5000, 3200);
   const { ctx, state } = createHost();
-  const config = Config({
-    targetTilePixels: 16384,
-    maxTotalTiles: 256,
-    defaultStrategy: 'uniform',
-    detailCropCount: 0,
-  });
+  const config = Config({ maxTotalTiles: 13 });
   applyPlugin(ctx, config);
 
   const first = await execute(state, path);
-  assert.equal(first.plan.totalTiles, 49);
+  assert.equal(first.plan.totalTiles, 12);
   assert.equal(state.saveCalls, 1);
 
-  config.maxTotalTiles[VOLATILE_WRITE](1);
-  await assert.rejects(execute(state, path), /exceeding maxTotalTiles=1/);
+  config.maxTotalTiles[VOLATILE_WRITE](8);
+  await assert.rejects(execute(state, path), /maxTotalTiles=8/);
   assert.equal(state.saveCalls, 1);
 });
 
 test('execute reads maxImagesPerBatch at call time and clamps it to the attachment limit', async (t) => {
   const path = await writePng(t, 900, 1200);
   const { ctx, state } = createHost();
-  const config = Config({
-    targetTilePixels: 589824,
-    maxImagesPerBatch: 2,
-    includeOverview: true,
-    defaultStrategy: 'uniform',
-    detailCropCount: 0,
-  });
+  const config = Config({ maxImagesPerBatch: 2, includeOverview: true });
   applyPlugin(ctx, config);
 
   assert.equal((await execute(state, path)).images.length, 2);
@@ -171,24 +168,22 @@ test('execute reads maxImagesPerBatch at call time and clamps it to the attachme
   assert.equal((await execute(state, path)).images.length, 2);
 });
 
-test('execute reads includeOverview and overviewMaxEdge at call time', async (t) => {
-  const path = await writePng(t, 900, 1200);
+test('execute reads includeOverview at call time and sizes the overview for the untiled request', async (t) => {
+  const path = await writePng(t, 1200, 1600);
   const { ctx, state } = createHost({ measureOverview: true });
-  const config = Config({
-    targetTilePixels: 589824,
-    overviewMaxEdge: 400,
-    includeOverview: true,
-    defaultStrategy: 'uniform',
-    detailCropCount: 0,
-  });
+  const config = Config({ includeOverview: true });
   applyPlugin(ctx, config);
+
+  const target = resolveOverviewTarget(1200, 1600);
+  assert.deepEqual(target, { width: 1134, height: 1512 });
 
   let start = state.saved.length;
   const first = await execute(state, path);
   assert.equal(first.images[0].kind, 'overview');
   let overview = overviewSavedSince(state, start);
   assert.ok(overview);
-  assert.deepEqual([overview.width, overview.height], [300, 400]);
+  assert.deepEqual([overview.width, overview.height], [target.width, target.height]);
+  assert.deepEqual([overview.width, overview.height], [1134, 1512]);
 
   config.includeOverview[VOLATILE_WRITE](false);
   start = state.saved.length;
@@ -197,56 +192,23 @@ test('execute reads includeOverview and overviewMaxEdge at call time', async (t)
   assert.equal(overviewSavedSince(state, start), undefined);
 
   config.includeOverview[VOLATILE_WRITE](true);
-  config.overviewMaxEdge[VOLATILE_WRITE](300);
   start = state.saved.length;
   const third = await execute(state, path);
   assert.equal(third.images[0].kind, 'overview');
   overview = overviewSavedSince(state, start);
   assert.ok(overview);
-  assert.deepEqual([overview.width, overview.height], [225, 300]);
+  assert.deepEqual([overview.width, overview.height], [1134, 1512]);
 });
 
-test('execute reads defaultStrategy at call time', async (t) => {
-  const path = await writePng(t, 900, 1200);
-  const { ctx, state } = createHost();
-  const config = Config({ defaultStrategy: 'uniform', detailCropCount: 0 });
-  applyPlugin(ctx, config);
+test('a one-tile plan suppresses the overview even when includeOverview is set', async (t) => {
+  const path = await writePng(t, 588, 588);
+  const { ctx, state } = createHost({ measureOverview: true });
+  applyPlugin(ctx, Config({ includeOverview: true }));
 
-  assert.equal((await execute(state, path)).plan.strategy, 'uniform');
-
-  config.defaultStrategy[VOLATILE_WRITE]('adaptive');
-  assert.equal((await execute(state, path)).plan.strategy, 'adaptive');
-});
-
-test('execute reads detailCropCount and detailCropSide at call time', async (t) => {
-  const path = await writePng(t, 1200, 1800, (image) => {
-    image.composite(new Jimp({ width: 500, height: 350, color: 0x111111ff }), 650, 1200);
-  });
-  const { ctx, state } = createHost();
-  const config = Config({
-    defaultStrategy: 'adaptive',
-    detailCropCount: 0,
-    detailCropSide: 256,
-  });
-  applyPlugin(ctx, config);
-
-  const first = await execute(state, path);
-  assert.equal(first.plan.detailTiles, 0);
-  assert.equal(first.images.some((image) => image.kind === 'detail'), false);
-
-  config.detailCropCount[VOLATILE_WRITE](2);
-  const second = await execute(state, path);
-  assert.equal(second.plan.detailTiles, 2);
-  assert.deepEqual(
-    second.images.filter((image) => image.kind === 'detail').map((image) => image.tile.width),
-    [256, 256],
-  );
-
-  config.detailCropSide[VOLATILE_WRITE](512);
-  const third = await execute(state, path);
-  assert.equal(third.plan.detailTiles, 2);
-  assert.deepEqual(
-    third.images.filter((image) => image.kind === 'detail').map((image) => image.tile.width),
-    [512, 512],
-  );
+  const value = await execute(state, path);
+  assert.equal(value.plan.mode, 'tiled');
+  assert.equal(value.plan.totalTiles, 1);
+  assert.equal(value.images.length, 1);
+  assert.equal(value.images[0].kind, 'tile');
+  assert.equal(state.saved.length, 1);
 });

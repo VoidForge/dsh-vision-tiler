@@ -55,7 +55,6 @@ export declare class RasterImage {
 }
 export declare function applyOrientation(image: RasterImage, orientation?: number): RasterImage;
 export declare function readImage(input: Uint8Array): Promise<RasterImage>;
-export declare function resizeToFit(image: RasterImage, maxWidth: number, maxHeight: number): RasterImage;
 export declare function encodePng(image: RasterImage, compressionLevel: number): Promise<Buffer>;
 export {};
 //# sourceMappingURL=image-codec.d.ts.map

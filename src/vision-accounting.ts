@@ -1,14 +1,15 @@
 /**
  * DeepSeek vision accounting taken from the host package.
  *
- * The plugin trusts the host's arithmetic. It checks only what crosses its boundary: that the
+ * The plugin trusts the host's arithmetic. It checks only what crosses its own boundary: that the
  * installed package still exports the functions and limit it calls, that user configuration
- * stays inside the provider's request limits, and that the images it hands to DSH will not be
- * resized.
+ * stays inside the provider's request limits, and that every coverage tile reaches the model at
+ * the size the tool reports.
  */
 import { createRequire } from 'node:module';
 import { longEdgeDimensions } from '@deepseek-ai/dsh-attachment';
 import * as providerVision from '@deepseek-ai/dsh-llm-deepseek';
+import { tileSurvivesPreprocessing } from './core/planner.js';
 
 /** Published provider cap on vision tokens for one image. */
 export const MAX_IMAGE_VISION_TOKENS = 1024;
@@ -22,11 +23,6 @@ export interface VisionAccountingApi {
   deepSeekRequestImageDimensions: unknown;
   REQUEST_IMAGE_MAX_DIMENSION: unknown;
 }
-
-const SETTING_BY_KIND: Record<string, string> = {
-  tile: 'targetTilePixels',
-  detail: 'detailCropSide',
-};
 
 const packageRequire = createRequire(import.meta.url);
 
@@ -73,6 +69,15 @@ function requestTarget(width: number, height: number): { width: number; height: 
   return longEdgeDimensions(width, height, MAX_REQUEST_IMAGE_SIDE);
 }
 
+/**
+ * Dimensions the model would receive for this source if it were attached without tiling.
+ * The overview is produced at exactly these pixels, so it shows the vanilla view rather than a
+ * size the plugin invented.
+ */
+export function resolveOverviewTarget(width: number, height: number): { width: number; height: number } {
+  return requestTarget(width, height);
+}
+
 /** Vision tokens DeepSeek charges for one image as DSH sends it. */
 export function providerVisionTokens(width: number, height: number): number {
   const sent = requestTarget(width, height);
@@ -80,17 +85,24 @@ export function providerVisionTokens(width: number, height: number): number {
 }
 
 /**
- * Throw before attachments are saved when DSH would project or downscale an image that carries
- * source detail, because the model would then see it at a lower resolution than the tool reports.
- * The provider upscaling an image below its 544x544 floor is allowed.
+ * Throw before attachments are saved when the model would see a tile that the provider changed.
+ *
+ * A coverage tile must keep its own pixels: 42 px cells so the 14 px patch alignment and the 3 x 3
+ * patch pooling are exact, at least 544 x 544 px so the provider's area floor never upscales it,
+ * and inside the 1024-token cap so it is never shrunk. DSH must also leave the request dimensions
+ * alone. The single whole-source image of a fallback plan is not checked here because the tool
+ * reports that fallback with a warning.
  */
-export function assertImageSentUnchanged(kind: 'tile' | 'detail', width: number, height: number): void {
+export function assertTileSentUnchanged(width: number, height: number): void {
   const sent = requestTarget(width, height);
   if (sent.width !== width || sent.height !== height) {
-    const setting = SETTING_BY_KIND[kind];
     throw new RangeError(
-      `${kind} ${width}x${height} would be projected to ${sent.width}x${sent.height} before the model `
-      + `sees it; lower ${setting} so every image stays within the DeepSeek vision budget`,
+      `tile ${width}x${height} would be projected to ${sent.width}x${sent.height} before the model `
+      + 'sees it; this is a bug in dsh-vision-tiler',
     );
   }
+  if (tileSurvivesPreprocessing(width, height)) return;
+  throw new RangeError(
+    `tile ${width}x${height} would be resampled by DeepSeek preprocessing; this is a bug in dsh-vision-tiler`,
+  );
 }
