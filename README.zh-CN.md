@@ -42,7 +42,7 @@ dsh --profile web --dump-config
 
 ```text
 请调用 segment_image 读取 D:\images\document.png，使用 overlap_ratio=0.18、batch_index=0。
-如果结果的 batch.remainingIndices 不为空，请保持相同的 path 与 overlap_ratio，读完全部剩余 batch_index 后再回答；
+如果结果中的 `remaining` 不是 `none`，请保持相同的 path 与 overlap_ratio，读完列出的全部 `batch_index` 后再回答；
 最后列出 uncertain_regions，并注明使用过的切片 ID。
 ```
 
@@ -94,21 +94,21 @@ DSH profile 必须使用支持图片附件的模型。纯文本模型可以执�
 | 4000×3000 页面的 1512×1134 预览图，即 DSH 请求未分块文件时的尺寸 | 1001 |
 | 任意图片，provider 上限 | 1024 |
 
-若 DSH 或 provider 会对某张覆盖切片重采样或投影，工具会抛出 `RangeError`：每张切片的两条边都是 42 的倍数，面积不小于 544×544 像素，且在 1024 token 之内，提供方只做 patch 切分。全局预览是把整图缩放到 DSH 请求未分块文件时的尺寸，因此它的 token 与直接附上该文件相同，提供方的预处理方式也相同。有两类情况会改变这个尺寸：模型路由设置了 `imagePixelBudget`（例如 `low`）时请求目标更小；源图超过 DSH 归一化的 4,194,304 像素预算时，目标按归一化后的尺寸计算。直接调用 `./core` 且未传 `overviewTarget` 时预览等于源图尺寸，超过 50 MiB 会被 DSH 拒绝。不缩放保证以附件存储的默认归一化预算为前提；如果 profile 调低了 `normalizedImageMaxPixels` 或 `normalizedImageMaxDimension`，已保存的切片仍可能被缩小，此时估算按保存后的尺寸计价。估算基于默认的 high/original detail 路由：模型路由设置任何 `imagePixelBudget`（例如 `low`，512×512）时计费不同，不在本插件范围内。接口返回的 `usage` 仍是最终依据。
+若 DSH 或 provider 会对某张覆盖切片重采样或投影，工具会抛出 `RangeError`：每张切片的两条边都是 42 的倍数，面积不小于 544×544 像素，且在 1024 token 之内，提供方只做 patch 切分。全局预览是把整图缩放到 DSH 请求未分块文件时的尺寸，因此它的 token 与直接附上该文件相同，提供方的预处理方式也相同。有两类情况会改变这个尺寸：模型路由设置了 `imagePixelBudget`（例如 `low`）时请求目标更小；源图超过 DSH 归一化的 4,194,304 像素预算时，目标按归一化后的尺寸计算。直接调用 `./core` 且未传 `overviewTarget` 时预览等于源图尺寸，超过 50 MiB 会被 DSH 拒绝。不缩放保证以附件存储的默认归一化预算为前提；如果 profile 调低了 `normalizedImageMaxPixels` 或 `normalizedImageMaxDimension`，已保存的切片仍可能被缩小，此时估算按保存后的尺寸计价。不缩放检查和估算都基于默认的 high/original detail 路由：当模型路由设置一个会缩小请求目标的 `imagePixelBudget`（例如 `low`，512×512）时，请求尺寸会改变，计费也可能不同，而这两项检查都不读取该设置。接口返回的 `usage` 仍是最终依据。
 
 ## 实现逻辑
 
 1. PNG/JPEG/BMP/GIF/TIFF 使用 Jimp 解码，WebP 使用随包 WASM 解码。
 2. 应用 EXIF 方向，并拒绝超过 1 亿像素的异常图片。
 3. 规划覆盖切片：枚举所有满足面积下限与 token 上限的 42 对齐形状，保留重叠满足 `overlapRatio` 与 `minOverlapPixels` 的方案，取总视觉 token 最少者，依次按图片数、切片方正程度打破平局。
-4. 没有合法切片时，改为把整图作为一张图片返回，并在结果中说明。
+4. 没有合法切片时，改为把整图作为一张图片返回，并标记为 `mode=single reason=source-below-minimum`。
 5. 审计覆盖率、编码 PNG 附件，并按批返回坐标和状态；预览图是整图在未分块请求尺寸下的版本，当一张覆盖切片已覆盖整图时跳过。
 
 插件保证几何意义上的像素覆盖，以及切片在提供方一侧不被改变，但不能保证模型语义上识别每个字符。模糊、压缩伪影、异常字体和模型错误仍需人工复核。
 
 ## 限制
 
-- 当源图放不下任何面积不小于 544×544 像素的 42 对齐切片、源图本身在 4096 像素单边请求上限之内，且提供方的 1024 token 上限不会改变这张图时，源图会作为单张图片返回，并在工具结果中给出警告。因此较小的源图不会被分块。
+- 当源图放不下任何面积不小于 544×544 像素的 42 对齐切片、源图本身在 4096 像素单边请求上限之内，且提供方的 1024 token 上限不会改变这张图时，源图会作为单张图片返回，并标记为 `mode=single reason=source-below-minimum`。因此较小的源图不会被分块。
 - 只有突破某个配置边界才能分块的源图会被拒绝，并以 `RangeError` 指明该边界：超过 `maxTileAspectRatio` 的长宽比、最小重叠导致的无效切缝、超过 `maxTotalTiles` 的切片数、超过 4096 像素的单边，或单张超过 1024 token。
 - 若切片 PNG 超过 2 MiB，DSH 会在请求前把它重新编码为质量 85 的 JPEG；文字页面远低于该值，密集的摄影类切片可能超过。
 - 把重叠向上取整到 42 像素整格，会使实际重叠不小于配置值，在很小的切片上会明显更大。
@@ -121,7 +121,7 @@ DSH profile 必须使用支持图片附件的模型。纯文本模型可以执�
 - [五模型原始矩阵](benchmarks/five-model-matrix.json)
 - [实验运行说明](experiment/README.md)
 
-公开仓库包含汇总结果和可复现生成器，不包含 API 密钥或本地缓存。两份报告与两份矩阵都是在移除自适应策略与密集区域切片之前测得的，描述的是本版本已不再提供的配置。
+公开仓库包含汇总结果和可复现生成器，不包含 API 密钥或本地缓存。两份报告与两份矩阵都是在移除自适应策略与密集区域切片、以及工具结果改为语言中立的 key=value 块之前测得的，描述的是本版本已不再提供的配置和输出格式。
 
 ## 开发与测试
 

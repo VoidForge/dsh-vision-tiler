@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Render the tool result as language-neutral `key=value` lines followed by one label line per image, instead of Chinese prose, and move the reading instructions and the key definitions into the tool description. The `plan` member of the tool result gains `fallbackReason` in single-image mode.
 - Remove the `overviewMaxEdge`, `defaultStrategy`, `detailCropCount` and `detailCropSide` settings with their code: the adaptive strategy (density map, seam search), the dense-region detail crops, and the `enum` settings control that only `defaultStrategy` used. A call that previously took the default now gets the plain aligned grid, so the tile offsets, the image count and `imageSetId` change.
 - Send the overview at exactly the dimensions DSH requests for the untiled file, through the new `resolveOverviewTarget` export, instead of the plugin's own 800 px resize. The overview now costs what attaching the same file without tiling costs. A direct `./core` caller that passes no `overviewTarget` gets the source size instead.
 - Reject a `strategy` argument with a `ToolArgsError`, the same way `mode` is rejected, so a stale prompt fails instead of being ignored.
@@ -9,7 +10,7 @@
 - A stored configuration that still carries the removed keys keeps loading; the keys are ignored.
 - Reduce the matrix experiment to `direct` against `plugin`; the adaptive/detail ablation is retired, and the matrices under `benchmarks/` are labelled as pre-removal measurements.
 - Plan tiles for the DeepSeek-V4.1-Flash preprocessing instead of a fixed tile area. Every emitted tile now has 42 px sides (3 patches of 14 px), at least 544 × 544 px of area, and at most 1024 vision tokens, so the provider neither resamples, upscales nor shrinks it. The planner searches every legal shape under the overlap, aspect and count constraints and keeps the plan with the fewest total vision tokens; ties go to fewer images, then to a squarer tile.
-- Send a source as one image, with a one-line warning in the tool result, when no 42-aligned tile fits it. Smaller images are no longer padded up into a tile plan.
+- Send a source as one image, reported as `mode=single reason=source-below-minimum` in the tool result, when no 42-aligned tile fits it. Smaller images are no longer padded up into a tile plan.
 - Refuse, with a `RangeError` naming the bound, a source that could only be tiled by breaking `maxTileAspectRatio`, the overlap settings, `maxTotalTiles`, the 4096 px request limit, or the 1024-token cap.
 - Remove `targetTilePixels` from the settings, the core options and `cordis.patch.yml`. A stored value becomes an ignored unknown key and does not fail the load.
 - Change the overlap defaults: `overlapRatio` is now `0.1` with a schema default, and `minOverlapPixels` is `42`. Both are rounded up to whole 42 px token cells, and the settings page says why: the DeepSeek-V4.1-Flash tokenizer works in 3 × 14 px patches.

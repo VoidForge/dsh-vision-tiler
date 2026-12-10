@@ -18,6 +18,18 @@ async function solidPng(width, height, color = 0xffffffff) {
   return new Jimp({ width, height, color }).getBuffer(JimpMime.png, { compressionLevel: 9 });
 }
 
+/** Parse a header block into its key=value tokens. */
+function parseHeader(text) {
+  const pairs = new Map();
+  for (const line of text.split('\n')) {
+    for (const token of line.trim().split(/\s+/)) {
+      const separator = token.indexOf('=');
+      if (separator > 0) pairs.set(token.slice(0, separator), token.slice(separator + 1));
+    }
+  }
+  return pairs;
+}
+
 const WEBP_16_BY_12 = Buffer.from(
   'UklGRjYAAABXRUJQVlA4ICoAAACwAQCdASoQAAwAAgA0JaACdLoABGaAAP7udn/3BmfV2OH9zY5xbIYAAAA=',
   'base64',
@@ -186,5 +198,19 @@ test('DSH plugin registers a tool that publishes image attachment blocks', async
   assert.equal(value.plan.coverageRatio, 1);
   assert.equal(value.plan.uncoveredPixels, 0);
   assert.ok(blocks.some((block) => block.type === 'image'));
-  assert.match(blocks[0].text, /几何覆盖率 100\.0000%/);
+  assert.equal(blocks[0].type, 'text', 'the header is the first block');
+  const header = parseHeader(blocks[0].text);
+  assert.equal(header.get('imageSet'), value.imageSetId);
+  assert.equal(header.get('original'), `${value.original.width}x${value.original.height}`);
+  assert.equal(header.get('mode'), 'tiled');
+  assert.equal(Number(header.get('coverage_pct')), 100);
+  assert.equal(Number(header.get('uncovered_px')), 0);
+  assert.deepEqual(
+    (header.get('batch') ?? '').match(/\d+/g)?.map(Number) ?? [],
+    [value.batch.index + 1, value.batch.count],
+  );
+  assert.equal(header.get('remaining'), 'none');
+  assert.equal(Number(header.get('vision_tokens')), value.batch.estimatedVisionTokens);
+  assert.equal(Number(header.get('vision_token_cap')), value.batch.visionTokenCap);
+  assert.doesNotMatch(blocks[0].text, /[\u4e00-\u9fff]/);
 });

@@ -77,6 +77,84 @@ function executionContext(overrides = {}) {
   return { signal: new AbortController().signal, deferContext() {}, ...overrides };
 }
 
+/** The text blocks a result renders, in order. */
+function renderedText(blocks) {
+  return blocks.filter((block) => block.type === 'text').map((block) => block.text);
+}
+
+/** Parse a header block into its key=value tokens. */
+function parseHeader(text) {
+  const pairs = new Map();
+  for (const line of text.split('\n')) {
+    for (const token of line.trim().split(/\s+/)) {
+      const separator = token.indexOf('=');
+      if (separator > 0) pairs.set(token.slice(0, separator), token.slice(separator + 1));
+    }
+  }
+  return pairs;
+}
+
+/** The integers a header value states, whatever separator the value uses. */
+function numbersIn(value) {
+  return (value ?? '').match(/\d+/g)?.map(Number) ?? [];
+}
+
+/** The zero-based indices a remaining value lists; the documented empty marker reads none. */
+function parseRemaining(value) {
+  if (value === undefined) return undefined;
+  if (value === 'none') return [];
+  return value.split(/\D+/).filter(Boolean).map(Number);
+}
+
+/** Assert the batch line against the result's batch fields: the 1-based index and the count. */
+function assertBatchLine(header, value) {
+  assert.deepEqual(numbersIn(header.get('batch')), [value.batch.index + 1, value.batch.count]);
+  const remaining = header.get('remaining');
+  assert.notEqual(remaining, undefined, 'the header states remaining');
+  if (value.batch.remainingIndices.length === 0) {
+    assert.equal(remaining, 'none');
+  } else {
+    assert.deepEqual(parseRemaining(remaining), value.batch.remainingIndices);
+  }
+}
+
+/** Matches Chinese characters the old result prose carried. */
+const CJK = /[\u4e00-\u9fff]/;
+
+/**
+ * Assert that the text block immediately before every rendered image names it, and that a BASE
+ * label carries the inclusive source bounds of the tile it names.
+ */
+function assertLabelsMatchImages(blocks, images) {
+  const rendered = blocks.filter((block) => block.type === 'image');
+  assert.equal(rendered.length, images.length, 'every result image is attached once');
+  for (const block of rendered) {
+    const index = blocks.indexOf(block);
+    const label = blocks[index - 1];
+    const name = block.attachment.name;
+    assert.equal(label?.type, 'text', `the image ${name} has its own label block`);
+
+    const stored = images.find((image) => image.attachment.name === name);
+    assert.ok(stored, `the image ${name} is one of the result images`);
+    if (stored.kind === 'tile') {
+      const match = /^BASE (\S+)\s+.*?\bx=(\d+)\.\.(\d+)\s+y=(\d+)\.\.(\d+)/.exec(label.text);
+      assert.ok(match, `the label for ${name} is a BASE line, got ${label.text}`);
+      assert.equal(match[1], stored.tile.id);
+      assert.deepEqual(match.slice(2).map(Number), [
+        stored.tile.left,
+        stored.tile.left + stored.tile.width - 1,
+        stored.tile.top,
+        stored.tile.top + stored.tile.height - 1,
+      ]);
+    } else {
+      const match = /^(OVERVIEW|SOURCE)\s+(\S+)/.exec(label.text);
+      assert.ok(match, `the label for ${name} is an OVERVIEW or SOURCE line, got ${label.text}`);
+      assert.equal(match[1], stored.kind.toUpperCase());
+      assert.equal(match[2], name);
+    }
+  }
+}
+
 async function mountWithEnsureSpy(t) {
   const directory = await mkdtemp(join(tmpdir(), 'dsh-vision-tiler-contract-'));
   t.after(() => rm(directory, { recursive: true, force: true }));
@@ -319,11 +397,30 @@ test('every plan uses the aligned tile grid and the result has no strategy or de
   assert.equal(value.images.some((image) => image.kind === 'detail'), false);
 
   const blocks = state.definition.output.render(args, value);
-  const text = blocks.filter((block) => block.type === 'text').map((block) => block.text).join('\n');
-  assert.match(text, /OVERVIEW/);
-  assert.match(text, /BASE /);
+  assert.equal(blocks[0].type, 'text', 'the header is the first block');
+  const header = parseHeader(blocks[0].text);
+
+  assert.equal(header.get('imageSet'), value.imageSetId);
+  assert.equal(header.get('original'), `${value.original.width}x${value.original.height}`);
+  assert.equal(header.get('mode'), 'tiled');
+  assert.equal(Number(header.get('coverage_pct')), value.plan.coverageRatio * 100);
+  assert.equal(Number(header.get('uncovered_px')), value.plan.uncoveredPixels);
+  assert.equal(Number(header.get('duplicated_pct')), Number((value.plan.duplicatedRatio * 100).toFixed(2)));
+  assert.equal(header.get('grid'), `${value.plan.columns}x${value.plan.rows}`);
+  assert.deepEqual(numbersIn(header.get('tile')), [value.plan.tileWidth, value.plan.tileHeight]);
+  assert.equal(Number(header.get('overlap_x')), value.plan.overlapX);
+  assert.equal(Number(header.get('overlap_y')), value.plan.overlapY);
+  assertBatchLine(header, value);
+  assert.equal(Number(header.get('vision_tokens')), value.batch.estimatedVisionTokens);
+  assert.equal(Number(header.get('vision_token_cap')), value.batch.visionTokenCap);
+
+  assertLabelsMatchImages(blocks, value.images);
+  const text = renderedText(blocks).join('\n');
+  assert.match(text, /^OVERVIEW\b/m);
+  assert.match(text, /^BASE\b/m);
   assert.doesNotMatch(text, /DETAIL/);
   assert.doesNotMatch(text, /strategy/i);
+  assert.doesNotMatch(text, CJK);
 });
 
 test('a fallback plan renders a SOURCE label and no overview label', async (t) => {
@@ -336,10 +433,47 @@ test('a fallback plan renders a SOURCE label and no overview label', async (t) =
   assert.deepEqual(value.images.map((image) => image.kind), ['source']);
 
   const blocks = state.definition.output.render(args, value);
-  const text = blocks.filter((block) => block.type === 'text').map((block) => block.text).join('\n');
-  assert.match(text, /SOURCE/);
-  assert.doesNotMatch(text, /OVERVIEW/);
-  assert.doesNotMatch(text, /BASE /);
+  assert.equal(blocks[0].type, 'text', 'the header is the first block');
+  const header = parseHeader(blocks[0].text);
+  assert.equal(header.get('imageSet'), value.imageSetId);
+  assert.equal(header.get('original'), `${value.original.width}x${value.original.height}`);
+  assert.equal(header.get('mode'), 'single');
+  assert.equal(header.get('reason'), 'source-below-minimum');
+  assertBatchLine(header, value);
+  assert.equal(Number(header.get('vision_tokens')), value.batch.estimatedVisionTokens);
+  assert.equal(Number(header.get('vision_token_cap')), value.batch.visionTokenCap);
+
+  // The description says the OVERVIEW label is absent in single mode; no header key is banned.
+  const text = renderedText(blocks);
+  assert.doesNotMatch(text.join('\n'), /^OVERVIEW\b/m);
+  assertLabelsMatchImages(blocks, value.images);
+  assert.doesNotMatch(text.join('\n'), CJK);
+});
+
+test('one coverage tile spanning the source suppresses the OVERVIEW label', async (t) => {
+  const { path } = await imageFixture(t, { width: 588, height: 504 });
+  const state = mount();
+  const args = { path, batch_index: 0 };
+  const value = await state.definition.execute(args, executionContext());
+
+  assert.equal(value.plan.mode, 'tiled');
+  assert.deepEqual([value.plan.columns, value.plan.rows], [1, 1]);
+  assert.deepEqual(value.images.map((image) => image.kind), ['tile']);
+
+  const blocks = state.definition.output.render(args, value);
+  assert.equal(blocks[0].type, 'text', 'the header is the first block');
+  const header = parseHeader(blocks[0].text);
+  assert.equal(header.get('imageSet'), value.imageSetId);
+  assert.equal(header.get('mode'), 'tiled');
+  assert.deepEqual(numbersIn(header.get('grid')), [1, 1]);
+  assertBatchLine(header, value);
+  assertLabelsMatchImages(blocks, value.images);
+
+  // The description omits the OVERVIEW label when one coverage tile already spans the source.
+  const text = renderedText(blocks);
+  assert.equal(text.some((line) => /^OVERVIEW\b/.test(line)), false);
+  assert.equal(text.some((line) => /^BASE\b/.test(line)), true);
+  assert.doesNotMatch(text.join('\n'), CJK);
 });
 
 test('rejects the removed strategy argument before reading the image or saving attachments', async (t) => {
@@ -367,12 +501,89 @@ test('multi-batch guidance names the path and overlap_ratio to keep', async (t) 
   const value = await state.definition.execute(args, executionContext());
   assert.ok(value.batch.remainingIndices.length > 0);
 
-  const blocks = state.definition.output.render(args, value);
-  const text = blocks
-    .filter((block) => block.type === 'text')
-    .map((block) => block.text)
-    .join('\n');
-  assert.match(text, /path/);
-  assert.match(text, /overlap_ratio/);
-  assert.doesNotMatch(text, /strategy/i);
+  // The follow-up instruction now lives in the description, which is sent once per request.
+  const description = state.definition.description;
+  assert.match(description, /path/);
+  assert.match(description, /overlap_ratio/);
+  assert.match(description, /batch_index/);
+  assert.doesNotMatch(description, /strategy/i);
+});
+
+test('renders a 1-based batch and only the zero-based remaining indices after it', async (t) => {
+  const { path } = await imageFixture(t, { width: 2000, height: 2000 });
+  const state = mount({ maxImagesPerBatch: 2 });
+
+  // The plan decides how many calls it needs; take that from the result, not from the fixture.
+  const first = await state.definition.execute({ path, batch_index: 0 }, executionContext());
+  const batchCount = first.batch.count;
+  const laterBatches = first.batch.remainingIndices;
+  assert.ok(batchCount > 1, 'the fixture needs more than one batch');
+  assert.deepEqual(
+    laterBatches,
+    Array.from({ length: batchCount - 1 }, (_, step) => step + 1),
+    'the first batch leaves exactly the zero-based indices after it',
+  );
+
+  for (let batchIndex = 0; batchIndex < batchCount; batchIndex += 1) {
+    const args = { path, batch_index: batchIndex };
+    const value = await state.definition.execute(args, executionContext());
+    const label = `batch_index ${batchIndex}`;
+    const expectedRemaining = laterBatches.slice(batchIndex);
+
+    assert.equal(value.batch.index, batchIndex, label);
+    assert.equal(value.batch.count, batchCount, label);
+    assert.deepEqual(value.batch.remainingIndices, expectedRemaining, label);
+
+    const blocks = state.definition.output.render(args, value);
+    const header = parseHeader(blocks[0].text);
+    assert.deepEqual(numbersIn(header.get('batch')), [batchIndex + 1, batchCount], label);
+    if (expectedRemaining.length === 0) {
+      assert.equal(header.get('remaining'), 'none', label);
+    } else {
+      assert.deepEqual(parseRemaining(header.get('remaining')), expectedRemaining, label);
+    }
+    assert.doesNotMatch(renderedText(blocks).join('\n'), CJK, label);
+  }
+});
+
+test('the tool description defines every result key, the labels and the reading rules', () => {
+  const state = mount();
+  const description = state.definition.description;
+
+  // Every key the header block carries is documented by name.
+  for (const key of [
+    'imageSet', 'original', 'mode', 'batch', 'remaining', 'vision_tokens', 'vision_token_cap',
+    'coverage_pct', 'uncovered_px', 'duplicated_pct', 'grid', 'tile', 'overlap_x', 'overlap_y', 'reason',
+  ]) {
+    assert.ok(new RegExp(`\\b${key}\\b`).test(description), `the description names the ${key} key`);
+  }
+  for (const label of ['OVERVIEW', 'BASE', 'SOURCE']) {
+    assert.ok(description.includes(label), `the description names the ${label} label`);
+  }
+
+  // The rules themselves are prose and may be worded differently; only the parameter name the
+  // header keys refer to is asserted here.
+  assert.match(description, /batch_index/);
+  assert.doesNotMatch(description, CJK);
+});
+
+test('the plan carries fallbackReason only in single mode', async (t) => {
+  const single = await imageFixture(t, { width: 300, height: 200, name: 'single.png' });
+  const tiled = await imageFixture(t, { width: 900, height: 1200, name: 'tiled.png' });
+  const state = mount();
+
+  const singleValue = await state.definition.execute(
+    { path: single.path, batch_index: 0 },
+    executionContext(),
+  );
+  assert.equal(singleValue.plan.mode, 'single');
+  assert.equal(Object.hasOwn(singleValue.plan, 'fallbackReason'), true);
+  assert.equal(singleValue.plan.fallbackReason, 'source-below-minimum');
+
+  const tiledValue = await state.definition.execute(
+    { path: tiled.path, batch_index: 0 },
+    executionContext(),
+  );
+  assert.equal(tiledValue.plan.mode, 'tiled');
+  assert.equal(Object.hasOwn(tiledValue.plan, 'fallbackReason'), false);
 });

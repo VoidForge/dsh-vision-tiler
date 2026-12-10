@@ -42,7 +42,7 @@ Ask the model to call the registered `segment_image` tool and continue through e
 
 ```text
 Call segment_image for D:\images\document.png with overlap_ratio=0.18 and batch_index=0.
-If the result's batch.remainingIndices is not empty, repeat with the same path and overlap_ratio for every remaining batch_index before answering.
+If `remaining` in the result is not `none`, repeat with the same path and overlap_ratio for every listed `batch_index` before answering.
 Report uncertain_regions and cite the tile IDs used.
 ```
 
@@ -94,21 +94,21 @@ The planner picks the tile size, so the price of one tile depends on the plan:
 | 1512×1134 overview of a 4000×3000 page, the size DSH requests for the untiled file | 1001 |
 | any image, provider cap | 1024 |
 
-A coverage tile that DSH or the provider would resample or project is rejected with a `RangeError`: every tile is a multiple of 42 px on both sides, at least 544 × 544 px in area, and within 1024 tokens, so the provider only cuts it into patches. The overview is the source resampled to the dimensions DSH requests for the untiled file, so it costs exactly what attaching that file without tiling costs, and the provider preprocesses it the same way. Two cases move that size: a model route with an `imagePixelBudget` override such as `low` requests a smaller target, and a source that DSH renormalizes above its 4,194,304 px budget yields a target computed from the normalized dimensions. A direct `./core` caller that passes no `overviewTarget` gets the source size instead, which DSH refuses above 50 MiB. The no-resize guard assumes the attachment store's default normalization budget; a profile that lowers `normalizedImageMaxPixels` or `normalizedImageMaxDimension` can still downscale a saved tile, and the estimate then prices the saved size. The estimate assumes the default high/original detail route: any `imagePixelBudget` override on a model route, such as `low` (512×512), prices images differently and is out of scope. The `usage` field returned by the API remains authoritative.
+A coverage tile that DSH or the provider would resample or project is rejected with a `RangeError`: every tile is a multiple of 42 px on both sides, at least 544 × 544 px in area, and within 1024 tokens, so the provider only cuts it into patches. The overview is the source resampled to the dimensions DSH requests for the untiled file, so it costs exactly what attaching that file without tiling costs, and the provider preprocesses it the same way. Two cases move that size: a model route with an `imagePixelBudget` override such as `low` requests a smaller target, and a source that DSH renormalizes above its 4,194,304 px budget yields a target computed from the normalized dimensions. A direct `./core` caller that passes no `overviewTarget` gets the source size instead, which DSH refuses above 50 MiB. The no-resize guard assumes the attachment store's default normalization budget; a profile that lowers `normalizedImageMaxPixels` or `normalizedImageMaxDimension` can still downscale a saved tile, and the estimate then prices the saved size. The guard and the estimate assume the default high/original detail route: a binding `imagePixelBudget` override on a model route, such as `low` (512×512), resizes the request image, so the price can differ, and neither check reads that override. The `usage` field returned by the API remains authoritative.
 
 ## How it works
 
 1. Decode PNG/JPEG/BMP/GIF/TIFF with Jimp and WebP with bundled WASM.
 2. Apply EXIF orientation and reject images above the 100-million-pixel safety limit.
 3. Plan coverage tiles: search every 42 px-aligned shape that clears the area floor and the token cap, keep those whose overlap satisfies `overlapRatio` and `minOverlapPixels`, and return the plan with the fewest total vision tokens, tie-broken by image count and then by how square the tile is.
-4. When no tile fits, plan the source as one image instead and say so in the result.
+4. When no tile fits, plan the source as one image instead and report it as `mode=single reason=source-below-minimum`.
 5. Audit coverage, encode PNG attachments, and return bounded batches with coordinates. The overview is the source at the untiled request size, skipped when one coverage tile already spans the source.
 
 The plugin guarantees geometric pixel coverage and an unchanged tile at the provider, not semantic recognition. Blurred input, compression artefacts, unusual fonts and model errors still require review.
 
 ## Limits
 
-- A source is sent as a single image, with a warning in the tool result, when no 42 px-aligned tile of at least 544 × 544 px fits inside it, the source fits the 4096 px request limit, and the provider's 1024-token cap leaves that image at its delivered size. Smaller sources are therefore not tiled at all.
+- A source is sent as a single image, reported as `mode=single reason=source-below-minimum`, when no 42 px-aligned tile of at least 544 × 544 px fits inside it, the source fits the 4096 px request limit, and the provider's 1024-token cap leaves that image at its delivered size. Smaller sources are therefore not tiled at all.
 - A source that can be tiled only by breaking one of the configured bounds is refused with a `RangeError` naming that bound: an aspect beyond `maxTileAspectRatio`, an overlap the minimum makes impossible, more tiles than `maxTotalTiles`, a side beyond 4096 px, or one image over 1024 tokens.
 - A tile or crop whose PNG passes 2 MiB is re-encoded to JPEG at quality 85 by DSH before the request; text pages stay well below that, dense photographic tiles can cross it.
 - Rounding an overlap up to whole 42 px cells makes the effective ratio at least the configured one, and visibly higher on very small tiles.
@@ -121,7 +121,7 @@ The plugin guarantees geometric pixel coverage and an unchanged tile at the prov
 - [Five-model raw matrix](benchmarks/five-model-matrix.json)
 - [Experiment runner](experiment/README.md)
 
-The public repository contains aggregate results and reproducible generators, but never API keys or local caches. The two reports and both matrices were measured before the adaptive strategy and the detail crops were removed, so they describe a configuration this release no longer offers.
+The public repository contains aggregate results and reproducible generators, but never API keys or local caches. The two reports and both matrices were measured before the adaptive strategy and the detail crops were removed and before the tool result became a language-neutral key=value block, so they describe a configuration and an output format this release no longer offers.
 
 ## Development
 

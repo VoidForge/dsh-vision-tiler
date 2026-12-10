@@ -170,6 +170,84 @@ function executionContext() {
   return { signal: new AbortController().signal, deferContext() {} };
 }
 
+/** The text blocks a result renders, in order. */
+function renderedText(blocks) {
+  return blocks.filter((block) => block.type === 'text').map((block) => block.text);
+}
+
+/** Parse a header block into its key=value tokens. */
+function parseHeader(text) {
+  const pairs = new Map();
+  for (const line of text.split('\n')) {
+    for (const token of line.trim().split(/\s+/)) {
+      const separator = token.indexOf('=');
+      if (separator > 0) pairs.set(token.slice(0, separator), token.slice(separator + 1));
+    }
+  }
+  return pairs;
+}
+
+/** The integers a header value states, whatever separator the value uses. */
+function numbersIn(value) {
+  return (value ?? '').match(/\d+/g)?.map(Number) ?? [];
+}
+
+/** The zero-based indices a remaining value lists; the documented empty marker reads none. */
+function parseRemaining(value) {
+  if (value === undefined) return undefined;
+  if (value === 'none') return [];
+  return value.split(/\D+/).filter(Boolean).map(Number);
+}
+
+/** Assert the batch line against the result's batch fields: the 1-based index and the count. */
+function assertBatchLine(header, value) {
+  assert.deepEqual(numbersIn(header.get('batch')), [value.batch.index + 1, value.batch.count]);
+  const remaining = header.get('remaining');
+  assert.notEqual(remaining, undefined, 'the header states remaining');
+  if (value.batch.remainingIndices.length === 0) {
+    assert.equal(remaining, 'none');
+  } else {
+    assert.deepEqual(parseRemaining(remaining), value.batch.remainingIndices);
+  }
+}
+
+/** Matches Chinese characters the old result prose carried. */
+const CJK = /[\u4e00-\u9fff]/;
+
+/**
+ * Assert that the text block immediately before every rendered image names it, and that a BASE
+ * label carries the inclusive source bounds of the tile it names.
+ */
+function assertLabelsMatchImages(blocks, images) {
+  const rendered = blocks.filter((block) => block.type === 'image');
+  assert.equal(rendered.length, images.length, 'every result image is attached once');
+  for (const block of rendered) {
+    const index = blocks.indexOf(block);
+    const label = blocks[index - 1];
+    const name = block.attachment.name;
+    assert.equal(label?.type, 'text', `the image ${name} has its own label block`);
+
+    const stored = images.find((image) => image.attachment.name === name);
+    assert.ok(stored, `the image ${name} is one of the result images`);
+    if (stored.kind === 'tile') {
+      const match = /^BASE (\S+)\s+.*?\bx=(\d+)\.\.(\d+)\s+y=(\d+)\.\.(\d+)/.exec(label.text);
+      assert.ok(match, `the label for ${name} is a BASE line, got ${label.text}`);
+      assert.equal(match[1], stored.tile.id);
+      assert.deepEqual(match.slice(2).map(Number), [
+        stored.tile.left,
+        stored.tile.left + stored.tile.width - 1,
+        stored.tile.top,
+        stored.tile.top + stored.tile.height - 1,
+      ]);
+    } else {
+      const match = /^(OVERVIEW|SOURCE)\s+(\S+)/.exec(label.text);
+      assert.ok(match, `the label for ${name} is an OVERVIEW or SOURCE line, got ${label.text}`);
+      assert.equal(match[1], stored.kind.toUpperCase());
+      assert.equal(match[2], name);
+    }
+  }
+}
+
 test('every coverage tile a plan emits is lossless and priced by the provider', () => {
   for (const [width, height] of [[900, 1200], [2000, 2000], [5000, 3200]]) {
     const plan = planTiles(width, height);
@@ -434,7 +512,7 @@ test('two identical calls return the same plan and no enumerated shape beats it'
   }
 });
 
-test('a source below the lossless tile floor is sent whole with a warning', async (t) => {
+test('a source below the lossless tile floor is sent whole with reason=source-below-minimum', async (t) => {
   const plan = planTiles(300, 200);
   assert.equal(plan.mode, 'single');
   assert.equal(plan.fallbackReason, 'source-below-minimum');
@@ -469,9 +547,55 @@ test('a source below the lossless tile floor is sent whole with a warning', asyn
   assert.equal(value.images[0].kind, 'source');
 
   const blocks = state.definition.output.render(args, value);
-  const text = blocks.filter((block) => block.type === 'text').map((block) => block.text).join('\n');
-  assert.match(text, /警告/);
-  assert.match(text, /整图/);
-  assert.doesNotMatch(text, /OVERVIEW/);
-  assert.equal(blocks.filter((block) => block.type === 'image').length, 1);
+  assert.equal(blocks[0].type, 'text', 'the header is the first block');
+  const header = parseHeader(blocks[0].text);
+  assert.equal(header.get('imageSet'), value.imageSetId);
+  assert.equal(header.get('original'), `${value.original.width}x${value.original.height}`);
+  assert.equal(header.get('mode'), 'single');
+  assert.equal(header.get('reason'), 'source-below-minimum');
+  assertBatchLine(header, value);
+  assert.equal(Number(header.get('vision_tokens')), value.batch.estimatedVisionTokens);
+  assert.equal(Number(header.get('vision_token_cap')), value.batch.visionTokenCap);
+
+  // The description says the OVERVIEW label is absent in single mode; no header key is banned.
+  const text = renderedText(blocks);
+  assert.doesNotMatch(text.join('\n'), /^OVERVIEW\b/m);
+  assertLabelsMatchImages(blocks, value.images);
+  assert.doesNotMatch(text.join('\n'), CJK);
+});
+
+test('a tiled result renders the key=value block and one label before each image', async (t) => {
+  const directory = await mkdtemp(join(tmpdir(), 'dsh-vision-tiler-lossless-'));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  const path = join(directory, 'tiled.png');
+  await writeFile(path, await solidPng(900, 1200));
+
+  const state = mount();
+  const args = { path, batch_index: 0 };
+  const value = await state.definition.execute(args, executionContext());
+  assert.equal(value.plan.mode, 'tiled');
+  assert.equal(Object.hasOwn(value.plan, 'fallbackReason'), false);
+
+  const blocks = state.definition.output.render(args, value);
+  assert.equal(blocks[0].type, 'text', 'the header is the first block');
+  const header = parseHeader(blocks[0].text);
+  assert.equal(header.get('imageSet'), value.imageSetId);
+  assert.equal(header.get('original'), `${value.original.width}x${value.original.height}`);
+  assert.equal(header.get('mode'), 'tiled');
+  assert.equal(Number(header.get('coverage_pct')), value.plan.coverageRatio * 100);
+  assert.equal(Number(header.get('uncovered_px')), value.plan.uncoveredPixels);
+  assert.equal(Number(header.get('duplicated_pct')), Number((value.plan.duplicatedRatio * 100).toFixed(2)));
+  assert.equal(header.get('grid'), `${value.plan.columns}x${value.plan.rows}`);
+  assert.deepEqual(numbersIn(header.get('tile')), [value.plan.tileWidth, value.plan.tileHeight]);
+  assert.equal(Number(header.get('overlap_x')), value.plan.overlapX);
+  assert.equal(Number(header.get('overlap_y')), value.plan.overlapY);
+  assertBatchLine(header, value);
+  assert.equal(Number(header.get('vision_tokens')), value.batch.estimatedVisionTokens);
+  assert.equal(Number(header.get('vision_token_cap')), value.batch.visionTokenCap);
+
+  assertLabelsMatchImages(blocks, value.images);
+  const text = renderedText(blocks).join('\n');
+  assert.match(text, /^OVERVIEW\b/m);
+  assert.match(text, /^BASE\b/m);
+  assert.doesNotMatch(text, CJK);
 });

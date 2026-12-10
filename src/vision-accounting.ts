@@ -91,7 +91,7 @@ export function providerVisionTokens(width: number, height: number): number {
  * patch pooling are exact, at least 544 x 544 px so the provider's area floor never upscales it,
  * and inside the 1024-token cap so it is never shrunk. DSH must also leave the request dimensions
  * alone. The single whole-source image of a fallback plan is not checked here because the tool
- * reports that fallback with a warning.
+ * reports it as mode=single reason=source-below-minimum.
  */
 export function assertTileSentUnchanged(width: number, height: number): void {
   const sent = requestTarget(width, height);
