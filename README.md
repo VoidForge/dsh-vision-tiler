@@ -21,7 +21,7 @@ The plugin restores the provider's own sampling density, one vision token per 42
 
 ## Install
 
-Requirements: DeepSeek Harness 0.2.2-rc.5 or later, a vision-capable DSH model profile, and Node.js 22 or later.
+Requirements: DeepSeek Harness 0.3.0-rc.1 or later, a vision-capable DSH model profile, and Node.js 24.22.3 or later (or 26.13.1 or later).
 
 Pinned GitHub release:
 

@@ -4,7 +4,8 @@ import type { Context } from '@deepseek-ai/cordis';
 import type { ImageAttachmentRef } from '@deepseek-ai/dsh-attachment';
 import type { ContentBlock } from '@deepseek-ai/dsh-llm';
 import { ToolArgsError, ToolContextUnavailableError, defineTool } from '@deepseek-ai/dsh-tools';
-import type { ToolRunContext } from '@deepseek-ai/dsh-tools';
+import type { ToolDefinition, ToolRunContext } from '@deepseek-ai/dsh-tools';
+import { NativeToolRegistry } from '@deepseek-ai/dsh-tools/pipeline';
 import type { JsonValue } from '@deepseek-ai/dsh-util-values';
 import z from '@deepseek-ai/schemastery';
 import { prepareImageBatch } from './core/image-tiler.js';
@@ -191,6 +192,46 @@ interface SettingsPolicy {
   configure(presentation: { auto?: boolean }, owner: unknown): () => void;
 }
 
+/** Scope carrying an Agent's synchronous model selector. */
+interface ModelScoped {
+  readonly model?: {
+    current?: () => { readonly model?: string } | null | undefined;
+  } | null;
+}
+
+/**
+ * Registry that exposes `segment_image` in the unscoped view (for load-time
+ * conflict checks, restrictions, and standalone calls) and to each Agent whose
+ * current model matches the live `models` configuration.
+ */
+class ModelFilteredToolRegistry extends NativeToolRegistry {
+  constructor(private readonly accepts: (model: string) => boolean) {
+    super('dsh-vision-tiler');
+  }
+
+  private visibleTo(scope: object | undefined): boolean {
+    if (scope === undefined) return true;
+    const model = (scope as ModelScoped).model;
+    if (model === null || typeof model !== 'object' || typeof model.current !== 'function') return false;
+    const selection = model.current();
+    return selection !== null
+      && selection !== undefined
+      && typeof selection === 'object'
+      && typeof selection.model === 'string'
+      && this.accepts(selection.model);
+  }
+
+  override get(name: string, scope?: object): ToolDefinition | undefined {
+    if (!this.visibleTo(scope)) return undefined;
+    return super.get(name, scope);
+  }
+
+  override getAll(scope?: object): readonly ToolDefinition[] {
+    if (!this.visibleTo(scope)) return [];
+    return super.getAll(scope);
+  }
+}
+
 export function apply(ctx: Context, config: Config): void {
   assertVisionAccounting();
   ctx.inject(['settings'], (child) => {
@@ -201,7 +242,10 @@ export function apply(ctx: Context, config: Config): void {
     );
   });
 
-  ctx.tools.register(defineTool({
+  const registry = new ModelFilteredToolRegistry(
+    (model) => modelMatches(config.models.get(), model),
+  );
+  const tool = defineTool({
     name: 'segment_image',
     description: "Read a high-resolution local image without first downscaling the whole image. The result text is key=value lines, then one label line before each image. Every result carries imageSet, original, mode, batch, remaining, vision_tokens (this batch's total) and vision_token_cap (1024 per image in the batch). mode=tiled adds coverage_pct, uncovered_px, duplicated_pct, grid (columns x rows), tile, overlap_x and overlap_y; mode=single adds reason and means the source was sent whole. batch is 1-based, while remaining lists the zero-based batch_index values after this batch, or none. Labels: OVERVIEW is the whole source, omitted when one coverage tile spans it, in single mode, or when includeOverview is off; BASE <id> is a coverage tile whose x=.. y=.. are inclusive source pixel bounds, 42 px-aligned, above the provider's area floor and within its 1024-token cap; SOURCE is the whole source untiled when no aligned tile fits, and the provider may resample it, so treat its pixel detail as approximate. Read the OVERVIEW first when the result carries one, then every BASE tile at its coordinates, and merge what the overlap duplicates. When more than one batch exists, read any lower batch first, then call again with the same path and overlap_ratio for every batch_index in remaining; do not claim a complete read until every batch has been read. In the answer, list seen_tiles, edge_checks and uncertain_regions.",
     parameters: {
@@ -308,7 +352,11 @@ export function apply(ctx: Context, config: Config): void {
       };
       return result as unknown as JsonValue;
     },
-  }), {
-    when: ({ modelSelection }) => modelMatches(config.models.get(), modelSelection.model),
   });
+
+  ctx.effect(
+    () => registry.register(tool),
+    'vision-tiler: segment_image',
+  );
+  ctx.tools.include(registry);
 }

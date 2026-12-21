@@ -14,6 +14,10 @@ function createHost({ maxImagesPerMessage = 20, measureOverview = false } = {}) 
   const state = { definition: undefined, saveCalls: 0, saved: [] };
   const ctx = {
     fiber: { role: 'test-fiber' },
+    effect(execute) {
+      const dispose = execute();
+      return typeof dispose === 'function' ? dispose : () => {};
+    },
     inject(services, callback) {
       callback({
         settings: { configure: () => () => {} },
@@ -24,8 +28,8 @@ function createHost({ maxImagesPerMessage = 20, measureOverview = false } = {}) 
       });
     },
     tools: {
-      register(definition) {
-        state.definition = definition;
+      include(registry) {
+        state.definition = registry.get('segment_image');
         return () => {};
       },
     },

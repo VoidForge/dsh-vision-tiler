@@ -44,9 +44,13 @@ function executionContext() {
 }
 
 function createHost({ normalizeDimensions = (dimensions) => dimensions } = {}) {
-  const state = { definition: undefined, options: undefined, saveCalls: 0, saved: [] };
+  const state = { definition: undefined, saveCalls: 0, saved: [] };
   const ctx = {
     fiber: { role: 'test-fiber' },
+    effect(execute) {
+      const dispose = execute();
+      return typeof dispose === 'function' ? dispose : () => {};
+    },
     inject(services, callback) {
       callback({
         settings: { configure: () => () => {} },
@@ -57,9 +61,8 @@ function createHost({ normalizeDimensions = (dimensions) => dimensions } = {}) {
       });
     },
     tools: {
-      register(definition, options) {
-        state.definition = definition;
-        state.options = options;
+      include(registry) {
+        state.definition = registry.get('segment_image');
         return () => {};
       },
     },

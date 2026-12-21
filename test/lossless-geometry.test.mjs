@@ -127,6 +127,10 @@ function mount(config = {}) {
   const state = { definition: undefined };
   const ctx = {
     fiber: { role: 'test-fiber' },
+    effect(execute) {
+      const dispose = execute();
+      return typeof dispose === 'function' ? dispose : () => {};
+    },
     inject(services, callback) {
       callback({
         settings: { configure: () => () => {} },
@@ -137,8 +141,8 @@ function mount(config = {}) {
       });
     },
     tools: {
-      register(definition) {
-        state.definition = definition;
+      include(registry) {
+        state.definition = registry.get('segment_image');
         return () => {};
       },
     },

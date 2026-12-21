@@ -1,8 +1,11 @@
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import test from 'node:test';
+import { ToolStep } from '@deepseek-ai/dsh-tools/pipeline';
 import { Config, apply as applyPlugin } from '../lib/index.js';
 
 const VOLATILE_WRITE = Symbol.for('cosmokit.volatile.write');
+const PACKAGE_URL = new URL('../package.json', import.meta.url);
 
 const CONFIG_KEYS = [
   'overlapRatio',
@@ -35,15 +38,22 @@ const REMOVED_CONFIG_KEYS = [
 
 function captureRegistration() {
   const state = {
-    definition: undefined,
-    options: undefined,
+    includedRegistries: [],
+    registerCalls: [],
     injectCalls: [],
     effectLabels: [],
+    rootEffects: [],
     configureCalls: [],
   };
   const fiber = { role: 'outer-fiber' };
   const ctx = {
     fiber,
+    effect(execute, label) {
+      const dispose = execute();
+      const cleanup = typeof dispose === 'function' ? dispose : () => {};
+      state.rootEffects.push({ label, dispose: cleanup });
+      return cleanup;
+    },
     inject(services, callback) {
       state.injectCalls.push(services);
       callback({
@@ -61,9 +71,12 @@ function captureRegistration() {
       });
     },
     tools: {
-      register(definition, options) {
-        state.definition = definition;
-        state.options = options;
+      register(...args) {
+        state.registerCalls.push(args);
+        return () => {};
+      },
+      include(registry) {
+        state.includedRegistries.push(registry);
         return () => {};
       },
     },
@@ -77,8 +90,14 @@ function captureRegistration() {
   return { ctx, state, fiber };
 }
 
-function modelPredicate(state) {
-  return (model) => state.options.when({ modelSelection: { provider: 'deepseek', model } });
+function agentForModel(model, provider = 'deepseek') {
+  return {
+    model: {
+      current() {
+        return model === undefined ? undefined : { provider, model };
+      },
+    },
+  };
 }
 
 test('Config({}) returns a live reference for every field', () => {
@@ -197,23 +216,39 @@ test('Config accepts the cordis.patch.yml config and fills the default models', 
   assert.deepEqual(config.models.get(), ['deepseek-flash', 'deepseek-v4.1']);
 });
 
-test('apply registers segment_image with a model-selection predicate', () => {
+test('apply includes a ToolRegistry via ctx.tools.include and disposes segment_image through ctx.effect', () => {
   const { ctx, state } = captureRegistration();
   applyPlugin(ctx, Config({}));
-  assert.equal(state.definition.name, 'segment_image');
-  assert.equal(typeof state.options.when, 'function');
 
-  const when = modelPredicate(state);
-  assert.equal(when('deepseek-v4.1-flash-1017'), true);
-  assert.equal(when('deepseek-v4-flash'), false);
-  assert.equal(when('gpt-5.5'), false);
+  assert.equal(state.registerCalls.length, 0);
+  assert.equal(state.includedRegistries.length, 1);
+  assert.equal(state.rootEffects.length, 1);
+  assert.equal(typeof state.rootEffects[0].label, 'string');
+  assert.ok(state.rootEffects[0].label.trim() !== '');
+
+  const registry = state.includedRegistries[0];
+  const definition = registry.get('segment_image');
+  const matchingAgent = agentForModel('deepseek-v4.1-flash-1017');
+
+  assert.equal(definition?.name, 'segment_image');
+  assert.deepEqual(registry.getAll(), [definition]);
+  assert.equal(registry.get('segment_image', matchingAgent), definition);
+  assert.deepEqual(registry.getAll(matchingAgent), [definition]);
+
+  state.rootEffects[0].dispose();
+
+  assert.equal(registry.get('segment_image'), undefined);
+  assert.deepEqual(registry.getAll(), []);
+  assert.equal(registry.get('segment_image', matchingAgent), undefined);
+  assert.deepEqual(registry.getAll(matchingAgent), []);
 });
 
 test('apply declares overlap_ratio as a number parameter and does not declare mode', () => {
   const { ctx, state } = captureRegistration();
   applyPlugin(ctx, Config({}));
 
-  const { parameters } = state.definition;
+  const definition = state.includedRegistries[0].get('segment_image');
+  const { parameters } = definition;
   assert.equal(parameters.type, 'object');
   assert.equal(parameters.properties.path.type, 'string');
   assert.equal(parameters.properties.overlap_ratio.type, 'number');
@@ -233,14 +268,18 @@ test('apply registers the settings page policy through ctx.inject on the outer f
   assert.equal(state.configureCalls[0].owner, fiber);
 });
 
-test('apply registers the tool when the optional settings service is absent', () => {
-  const state = { definition: undefined };
+test('apply includes the tool registry when the optional settings service is absent', () => {
+  const state = { registry: undefined };
   const ctx = {
     fiber: {},
+    effect(execute) {
+      const dispose = execute();
+      return typeof dispose === 'function' ? dispose : () => {};
+    },
     inject() {},
     tools: {
-      register(definition) {
-        state.definition = definition;
+      include(registry) {
+        state.registry = registry;
         return () => {};
       },
     },
@@ -252,40 +291,212 @@ test('apply registers the tool when the optional settings service is absent', ()
     },
   };
   assert.doesNotThrow(() => applyPlugin(ctx, Config({})));
-  assert.equal(state.definition.name, 'segment_image');
+  assert.equal(state.registry?.get('segment_image')?.name, 'segment_image');
 });
 
-test('an empty models allowlist registers the tool but hides it from every model', () => {
-  const { ctx, state } = captureRegistration();
-  applyPlugin(ctx, Config({ models: [] }));
-  assert.equal(state.definition.name, 'segment_image');
+test('unscoped registry lookups expose segment_image even when the models allowlist is empty', () => {
+  for (const models of [['deepseek-flash', 'deepseek-v4.1'], []]) {
+    const { ctx, state } = captureRegistration();
+    applyPlugin(ctx, Config({ models }));
 
-  const when = modelPredicate(state);
-  for (const model of ['deepseek-flash', 'deepseek-v4.1-flash-1017', 'gpt-5.5']) {
-    assert.equal(when(model), false, model);
+    const registry = state.includedRegistries[0];
+    const definition = registry.get('segment_image');
+    assert.equal(definition?.name, 'segment_image', JSON.stringify(models));
+    assert.deepEqual(registry.getAll(), [definition], JSON.stringify(models));
+    assert.equal(registry.get('missing_tool'), undefined, JSON.stringify(models));
   }
 });
 
-test('a changed models allowlist gates the tool to the configured ids', () => {
+test('scoped registry lookups expose segment_image only to agents whose current model matches', () => {
   const { ctx, state } = captureRegistration();
-  applyPlugin(ctx, Config({ models: ['gpt-5.5'] }));
-  assert.equal(state.definition.name, 'segment_image');
+  applyPlugin(ctx, Config({}));
+  const registry = state.includedRegistries[0];
+  const definition = registry.get('segment_image');
 
-  const when = modelPredicate(state);
-  assert.equal(when('gpt-5.5'), true);
-  assert.equal(when('deepseek-flash'), false);
+  for (const model of [
+    'deepseek-flash',
+    'deepseek-v4.1-flash-1017',
+    'openrouter/deepseek/deepseek-v4.1-pro',
+  ]) {
+    const agent = agentForModel(model);
+    assert.equal(registry.get('segment_image', agent), definition, model);
+    assert.deepEqual(registry.getAll(agent), [definition], model);
+    assert.equal(registry.get('missing_tool', agent), undefined, model);
+  }
+
+  for (const model of ['deepseek-v4-flash', 'deepseek-v4-pro', 'gpt-5.5']) {
+    const agent = agentForModel(model);
+    assert.equal(registry.get('segment_image', agent), undefined, model);
+    assert.deepEqual(registry.getAll(agent), [], model);
+  }
 });
 
-test('when reads the live models reference on every evaluation', () => {
+test('an empty models allowlist hides segment_image from every scoped agent', () => {
+  const { ctx, state } = captureRegistration();
+  applyPlugin(ctx, Config({ models: [] }));
+  const registry = state.includedRegistries[0];
+
+  for (const model of ['deepseek-flash', 'deepseek-v4.1-flash-1017', 'gpt-5.5']) {
+    const agent = agentForModel(model);
+    assert.equal(registry.get('segment_image', agent), undefined, model);
+    assert.deepEqual(registry.getAll(agent), [], model);
+  }
+});
+
+test('a custom models allowlist gates scoped visibility to the configured ids', () => {
+  const { ctx, state } = captureRegistration();
+  applyPlugin(ctx, Config({ models: ['gpt-5.5'] }));
+  const registry = state.includedRegistries[0];
+  const definition = registry.get('segment_image');
+
+  const allowed = agentForModel('gpt-5.5', 'openai');
+  const blocked = agentForModel('deepseek-flash', 'deepseek');
+  assert.equal(registry.get('segment_image', allowed), definition);
+  assert.deepEqual(registry.getAll(allowed), [definition]);
+  assert.equal(registry.get('segment_image', blocked), undefined);
+  assert.deepEqual(registry.getAll(blocked), []);
+});
+
+test('scoped registry lookups hide segment_image for non-Agent scopes and absent or malformed selections', () => {
+  const { ctx, state } = captureRegistration();
+  applyPlugin(ctx, Config({ models: ['*'] }));
+  const registry = state.includedRegistries[0];
+
+  const hiddenScopes = [
+    ['empty object', {}],
+    ['null model property', { model: null }],
+    ['string model property', { model: 'deepseek-flash' }],
+    ['model object without current()', { model: {} }],
+    ['non-function current', { model: { current: 'deepseek-flash' } }],
+    ['current() returns undefined', { model: { current: () => undefined } }],
+    ['current() returns null', { model: { current: () => null } }],
+    ['current() returns primitive', { model: { current: () => 'deepseek-flash' } }],
+    ['current() returns object without model', { model: { current: () => ({}) } }],
+    ['current() returns null model', { model: { current: () => ({ model: null }) } }],
+    ['current() returns numeric model', { model: { current: () => ({ model: 42 }) } }],
+  ];
+
+  for (const [label, scope] of hiddenScopes) {
+    assert.equal(registry.get('segment_image', scope), undefined, label);
+    assert.deepEqual(registry.getAll(scope), [], label);
+  }
+});
+
+test('scoped registry lookups preserve this binding on scope.model.current()', () => {
+  class BoundModelSelector {
+    #selection;
+    constructor(model) {
+      this.#selection = { provider: 'deepseek', model };
+    }
+    current() {
+      return this.#selection;
+    }
+  }
+
+  const { ctx, state } = captureRegistration();
+  applyPlugin(ctx, Config({}));
+  const registry = state.includedRegistries[0];
+  const definition = registry.get('segment_image');
+
+  const matchingScope = { model: new BoundModelSelector('deepseek-v4.1-flash-1017') };
+  const nonMatchingScope = { model: new BoundModelSelector('gpt-5.5') };
+
+  assert.equal(registry.get('segment_image', matchingScope), definition);
+  assert.deepEqual(registry.getAll(matchingScope), [definition]);
+  assert.equal(registry.get('segment_image', nonMatchingScope), undefined);
+  assert.deepEqual(registry.getAll(nonMatchingScope), []);
+});
+
+test('live volatile config updates and agent model switches take effect on the next lookup', () => {
   const config = Config({ models: ['deepseek-flash'] });
   const { ctx, state } = captureRegistration();
   applyPlugin(ctx, config);
-  const when = modelPredicate(state);
+  const registry = state.includedRegistries[0];
+  const definition = registry.get('segment_image');
 
-  assert.equal(when('deepseek-flash'), true);
-  assert.equal(when('gpt-5.5'), false);
+  let currentSelection = { provider: 'deepseek', model: 'deepseek-flash' };
+  const switchingAgent = {
+    model: {
+      current() {
+        return currentSelection;
+      },
+    },
+  };
+  const gptAgent = agentForModel('gpt-5.5', 'openai');
+
+  assert.equal(registry.get('segment_image', switchingAgent), definition);
+  assert.deepEqual(registry.getAll(switchingAgent), [definition]);
+  assert.equal(registry.get('segment_image', gptAgent), undefined);
+  assert.deepEqual(registry.getAll(gptAgent), []);
 
   config.models[VOLATILE_WRITE](['gpt-5.5']);
-  assert.equal(when('deepseek-flash'), false);
-  assert.equal(when('gpt-5.5'), true);
+  assert.equal(registry.get('segment_image', switchingAgent), undefined);
+  assert.deepEqual(registry.getAll(switchingAgent), []);
+  assert.equal(registry.get('segment_image', gptAgent), definition);
+  assert.deepEqual(registry.getAll(gptAgent), [definition]);
+
+  currentSelection = { provider: 'openai', model: 'gpt-5.5' };
+  assert.equal(registry.get('segment_image', switchingAgent), definition);
+  assert.deepEqual(registry.getAll(switchingAgent), [definition]);
+
+  currentSelection = undefined;
+  assert.equal(registry.get('segment_image', switchingAgent), undefined);
+  assert.deepEqual(registry.getAll(switchingAgent), []);
+
+  currentSelection = { provider: 'openai', model: 'gpt-5.5' };
+  config.models[VOLATILE_WRITE]([]);
+  assert.equal(registry.get('segment_image', switchingAgent), undefined);
+  assert.deepEqual(registry.getAll(switchingAgent), []);
+  assert.equal(registry.get('segment_image'), definition);
+});
+
+test('ToolStep.capture captures segment_image for matching agents and omits it for non-matching agents', () => {
+  const { ctx, state } = captureRegistration();
+  applyPlugin(ctx, Config({}));
+  const registry = state.includedRegistries[0];
+  const definition = registry.get('segment_image');
+
+  const matchingAgent = agentForModel('deepseek-v4.1-flash-1017');
+  const nonMatchingAgent = agentForModel('deepseek-v4-flash');
+
+  const matchingStep = ToolStep.capture(registry, matchingAgent);
+  assert.equal(matchingStep.agent, matchingAgent);
+  assert.deepEqual(matchingStep.declarations, [definition]);
+  assert.equal(matchingStep.declares(definition), true);
+
+  const nonMatchingStep = ToolStep.capture(registry, nonMatchingAgent);
+  assert.equal(nonMatchingStep.agent, nonMatchingAgent);
+  assert.deepEqual(nonMatchingStep.declarations, []);
+  assert.equal(nonMatchingStep.declares(definition), false);
+
+  let selected = { provider: 'deepseek', model: 'deepseek-v4-flash' };
+  const switchingAgent = { model: { current: () => selected } };
+  const beforeSwitch = ToolStep.capture(registry, switchingAgent);
+  assert.deepEqual(beforeSwitch.declarations, []);
+  assert.equal(beforeSwitch.declares(definition), false);
+
+  selected = { provider: 'deepseek', model: 'deepseek-flash' };
+  const afterSwitch = ToolStep.capture(registry, switchingAgent);
+  assert.deepEqual(afterSwitch.declarations, [definition]);
+  assert.equal(afterSwitch.declares(definition), true);
+  assert.equal(beforeSwitch.declares(definition), false);
+});
+
+test('package.json declares DSH 0.3.0-rc.1 engines and @deepseek-ai peer ranges', () => {
+  const manifest = JSON.parse(readFileSync(PACKAGE_URL, 'utf8'));
+
+  assert.equal(manifest.engines?.dsh, '^0.3.0-rc.1');
+  assert.equal(manifest.engines?.node, '^24.22.3 || >=26.13.1');
+
+  const deepseekPeers = Object.fromEntries(
+    Object.entries(manifest.peerDependencies ?? {}).filter(([name]) => name.startsWith('@deepseek-ai/')),
+  );
+  assert.deepEqual(deepseekPeers, {
+    '@deepseek-ai/cordis': '^4.2.0',
+    '@deepseek-ai/dsh-attachment': '^0.3.0-rc.1',
+    '@deepseek-ai/dsh-llm': '^0.3.0-rc.1',
+    '@deepseek-ai/dsh-llm-deepseek': '^0.3.0-rc.1',
+    '@deepseek-ai/dsh-tools': '^0.3.0-rc.1',
+    '@deepseek-ai/schemastery': '^3.20.0',
+  });
 });

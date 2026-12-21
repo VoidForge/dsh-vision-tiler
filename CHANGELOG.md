@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Target DeepSeek Harness `0.3.0-rc.1` (`engines.dsh: "^0.3.0-rc.1"`, dropping `0.2.2-rc.5` support) and Node.js `^24.22.3 || >=26.13.1`. Replace the removed `ctx.tools.register(tool, { when })` predicate with a model-filtered `NativeToolRegistry` included through `ctx.tools.include(...)`.
 - Render the tool result as language-neutral `key=value` lines followed by one label line per image, instead of Chinese prose, and move the reading instructions and the key definitions into the tool description. The `plan` member of the tool result gains `fallbackReason` in single-image mode.
 - Remove the `overviewMaxEdge`, `defaultStrategy`, `detailCropCount` and `detailCropSide` settings with their code: the adaptive strategy (density map, seam search), the dense-region detail crops, and the `enum` settings control that only `defaultStrategy` used. A call that previously took the default now gets the plain aligned grid, so the tile offsets, the image count and `imageSetId` change.
 - Send the overview at exactly the dimensions DSH requests for the untiled file, through the new `resolveOverviewTarget` export, instead of the plugin's own 800 px resize. The overview now costs what attaching the same file without tiling costs. A direct `./core` caller that passes no `overviewTarget` gets the source size instead.

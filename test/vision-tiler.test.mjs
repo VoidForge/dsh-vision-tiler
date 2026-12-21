@@ -160,6 +160,10 @@ test('DSH plugin registers a tool that publishes image attachment blocks', async
   let definition;
   const ctx = {
     fiber: { role: 'test-fiber' },
+    effect(execute) {
+      const dispose = execute();
+      return typeof dispose === 'function' ? dispose : () => {};
+    },
     inject(services, callback) {
       callback({
         settings: { configure: () => () => {} },
@@ -169,7 +173,12 @@ test('DSH plugin registers a tool that publishes image attachment blocks', async
         },
       });
     },
-    tools: { register(value) { definition = value; return () => {}; } },
+    tools: {
+      include(registry) {
+        definition = registry.get('segment_image');
+        return () => {};
+      },
+    },
     attachments: {
       imageLimits: { maxImagesPerMessage: 20 },
       async saveImages(images) {

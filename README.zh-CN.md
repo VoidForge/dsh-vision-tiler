@@ -21,7 +21,7 @@ DeepSeek 按图片尺寸计费，单张图片最多消耗 1024 个视觉 token�
 
 ## 安装
 
-要求：DeepSeek Harness 0.2.2-rc.5 或更高版本、支持图片输入的 DSH 模型配置，以及 Node.js 22 或更高版本。
+要求：DeepSeek Harness 0.3.0-rc.1 或更高版本、支持图片输入的 DSH 模型配置，以及 Node.js 24.22.3 或更高版本（或 26.13.1 及以上）。
 
 固定到 GitHub 发布版本：
 
